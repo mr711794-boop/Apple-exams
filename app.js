@@ -1,0 +1,932 @@
+// ============================================================
+// امتحانات التفاحة — منطق الموقع
+// Firebase Firestore (modular SDK v10 عبر CDN)
+// ============================================================
+import { FIREBASE_CONFIG, isFirebaseConfigured } from "./firebase-config.js";
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+import {
+  getFirestore, collection, doc, getDoc, getDocs, addDoc, setDoc,
+  updateDoc, deleteDoc, query, where, serverTimestamp
+} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+
+// ---------------- أدوات مساعدة ----------------
+const $ = (id) => document.getElementById(id);
+const show = (el) => el && el.classList.remove("hidden");
+const hide = (el) => el && el.classList.add("hidden");
+
+function esc(s) {
+  return String(s ?? "")
+    .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+}
+
+function showError(msg) {
+  const el = $("globalError");
+  el.textContent = msg;
+  show(el);
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+function clearError() { hide($("globalError")); }
+
+async function sha256(text) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+function fmtDate(ts) {
+  if (!ts) return "";
+  const d = ts.toDate ? ts.toDate() : new Date(ts);
+  return d.toLocaleString("ar-EG", { dateStyle: "medium", timeStyle: "short" });
+}
+
+// ---------------- حالة التطبيق ----------------
+let db = null;
+let session = null; // { role: "teacher" } أو { role: "student", studentId, name, classId }
+let pinSetupMode = false;
+let currentExamId = null;      // الامتحان المفتوح في محرر المدرس
+let examRun = null;            // حالة امتحان الطالب الجاري
+
+const SESSION_KEY = "tafaha_exam_session";
+
+function saveSession() {
+  if (session) sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  else sessionStorage.removeItem(SESSION_KEY);
+}
+function loadSession() {
+  try { return JSON.parse(sessionStorage.getItem(SESSION_KEY) || "null"); }
+  catch { return null; }
+}
+
+// ---------------- التنقل بين الشاشات ----------------
+function showScreen(id) {
+  ["loginScreen", "teacherScreen", "studentScreen", "examScreen", "resultScreen"]
+    .forEach(s => (s === id ? show($(s)) : hide($(s))));
+  window.scrollTo(0, 0);
+}
+
+function updateTopbar() {
+  const who = $("whoLabel");
+  if (session?.role === "teacher") { who.textContent = "👨‍🏫 المدرس"; show(who); show($("logoutBtn")); }
+  else if (session?.role === "student") { who.textContent = "🎓 " + session.name; show(who); show($("logoutBtn")); }
+  else { hide(who); hide($("logoutBtn")); }
+}
+
+// ---------------- الإشعارات ----------------
+async function addNotification(target, studentId, studentName, type, message) {
+  await addDoc(collection(db, "notifications"), {
+    target, studentId, studentName, type, message,
+    createdAt: serverTimestamp()
+  });
+}
+async function notifyStudentAndParent(student, type, message) {
+  await addNotification("student", student.id, student.name, type, message);
+  await addNotification("parent", student.id, student.name, type, message);
+}
+
+// ============================================================
+// التهيئة
+// ============================================================
+async function init() {
+  if (!isFirebaseConfigured()) {
+    show($("configWarning"));
+    return;
+  }
+  try {
+    const app = initializeApp(FIREBASE_CONFIG);
+    db = getFirestore(app);
+  } catch (e) {
+    showError("حصلت مشكلة في الاتصال بـ Firebase. تأكد من الإعدادات في firebase-config.js. (" + e.message + ")");
+    return;
+  }
+
+  bindEvents();
+
+  // هل الرقم السري للمدرس اتعمل قبل كده؟
+  try {
+    const snap = await getDoc(doc(db, "settings", "teacher"));
+    pinSetupMode = !snap.exists();
+  } catch (e) {
+    showError("مش قادر أوصل لقاعدة البيانات. تأكد إن Firestore مفعّلة وقواعد الأمان منشورة (شوف README.md). (" + e.message + ")");
+    return;
+  }
+  if (pinSetupMode) {
+    show($("pinSetupHint"));
+    show($("pinConfirmWrap"));
+    $("pinLabel").textContent = "أنشئ الرقم السري";
+    $("teacherLoginBtn").textContent = "إنشاء الرقم السري والدخول";
+  }
+
+  session = loadSession();
+  updateTopbar();
+  if (session?.role === "teacher") { await enterTeacher(); }
+  else if (session?.role === "student") { await enterStudent(); }
+  else { showScreen("loginScreen"); }
+}
+
+// ============================================================
+// ربط الأحداث
+// ============================================================
+function bindEvents() {
+  $("teacherLoginBtn").addEventListener("click", teacherLogin);
+  $("teacherPin").addEventListener("keydown", e => { if (e.key === "Enter") teacherLogin(); });
+  $("studentLoginBtn").addEventListener("click", studentLogin);
+  $("studentCode").addEventListener("keydown", e => { if (e.key === "Enter") studentLogin(); });
+  $("logoutBtn").addEventListener("click", logout);
+
+  // تبويبات المدرس
+  document.querySelectorAll("#teacherTabs .tab").forEach(tab => {
+    tab.addEventListener("click", () => switchTab(tab.dataset.tab));
+  });
+
+  // الصفوف والطلبة
+  $("addClassBtn").addEventListener("click", addClass);
+  $("addStudentBtn").addEventListener("click", addStudent);
+  $("studentsFilterClass").addEventListener("change", renderStudents);
+
+  // الامتحانات
+  $("createExamBtn").addEventListener("click", createExam);
+  $("qType").addEventListener("change", () => {
+    $("mcqOptions").style.display = $("qType").value === "mcq" ? "" : "none";
+  });
+  $("qImageFile").addEventListener("change", previewQuestionImage);
+  $("addQuestionBtn").addEventListener("click", addQuestion);
+  $("publishExamBtn").addEventListener("click", publishExam);
+  $("closeEditorBtn").addEventListener("click", () => { currentExamId = null; hide($("examEditor")); });
+
+  // النتائج والإعدادات
+  $("resultsExam").addEventListener("change", renderResults);
+  $("saveSettingsBtn").addEventListener("click", saveSettings);
+  $("changePinBtn").addEventListener("click", changePin);
+
+  // الامتحان عند الطالب
+  $("submitExamBtn").addEventListener("click", () => submitExam(false));
+  $("backToExamsBtn").addEventListener("click", enterStudent);
+}
+
+function switchTab(tabId) {
+  document.querySelectorAll("#teacherTabs .tab").forEach(t =>
+    t.classList.toggle("active", t.dataset.tab === tabId));
+  ["classesTab", "examsTab", "gradingTab", "resultsTab", "notificationsTab", "settingsTab"]
+    .forEach(id => (id === tabId ? show($(id)) : hide($(id))));
+  if (tabId === "gradingTab") renderGradingQueue();
+  if (tabId === "resultsTab") renderResults();
+  if (tabId === "notificationsTab") renderTeacherNotifications();
+}
+
+// ============================================================
+// دخول المدرس / الطالب
+// ============================================================
+async function teacherLogin() {
+  clearError();
+  const pin = $("teacherPin").value.trim();
+  const err = $("teacherLoginError");
+  hide(err);
+  if (pin.length < 4) { err.textContent = "الرقم السري لازم يكون 4 خانات فأكثر."; show(err); return; }
+
+  try {
+    const hash = await sha256(pin);
+    if (pinSetupMode) {
+      if (pin !== $("teacherPinConfirm").value.trim()) {
+        err.textContent = "الرقم السري والتأكيد مش زي بعض."; show(err); return;
+      }
+      await setDoc(doc(db, "settings", "teacher"), { pinHash: hash, createdAt: serverTimestamp() });
+      pinSetupMode = false;
+    } else {
+      const snap = await getDoc(doc(db, "settings", "teacher"));
+      if (!snap.exists() || snap.data().pinHash !== hash) {
+        err.textContent = "الرقم السري غلط."; show(err); return;
+      }
+    }
+    session = { role: "teacher" };
+    saveSession();
+    updateTopbar();
+    $("teacherPin").value = "";
+    await enterTeacher();
+  } catch (e) {
+    err.textContent = "حصلت مشكلة: " + e.message; show(err);
+  }
+}
+
+async function studentLogin() {
+  clearError();
+  const code = $("studentCode").value.trim();
+  const err = $("studentLoginError");
+  hide(err);
+  if (!code) { err.textContent = "اكتب كود الطالب."; show(err); return; }
+  try {
+    const q = query(collection(db, "students"), where("code", "==", code));
+    const snap = await getDocs(q);
+    if (snap.empty) { err.textContent = "الكود ده مش موجود. تأكد من الكود وحاول تاني."; show(err); return; }
+    const s = snap.docs[0];
+    session = { role: "student", studentId: s.id, name: s.data().name, classId: s.data().classId };
+    saveSession();
+    updateTopbar();
+    $("studentCode").value = "";
+    await enterStudent();
+  } catch (e) {
+    err.textContent = "حصلت مشكلة: " + e.message; show(err);
+  }
+}
+
+function logout() {
+  stopExamRun();
+  session = null;
+  saveSession();
+  updateTopbar();
+  showScreen("loginScreen");
+}
+
+// ============================================================
+// لوحة المدرس
+// ============================================================
+async function enterTeacher() {
+  showScreen("teacherScreen");
+  await Promise.all([renderClasses(), renderExams(), loadSettings(), updateGradingBadge()]);
+  switchTab("classesTab");
+}
+
+// ---------- الصفوف ----------
+async function getClasses() {
+  const snap = await getDocs(collection(db, "classes"));
+  return snap.docs.map(d => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0));
+}
+
+async function addClass() {
+  const name = $("newClassName").value.trim();
+  if (!name) return;
+  await addDoc(collection(db, "classes"), { name, createdAt: serverTimestamp() });
+  $("newClassName").value = "";
+  await renderClasses();
+}
+
+async function renderClasses() {
+  const classes = await getClasses();
+  const list = $("classesList");
+  list.innerHTML = classes.map(c => `
+    <div class="list-item">
+      <div class="item-main"><span class="item-title">${esc(c.name)}</span></div>
+      <div class="item-actions">
+        <button class="btn btn-danger btn-small" data-del-class="${c.id}" type="button">حذف</button>
+      </div>
+    </div>`).join("");
+  list.querySelectorAll("[data-del-class]").forEach(btn =>
+    btn.addEventListener("click", async () => {
+      if (!confirm("حذف الصف ده؟ الطلبة والامتحانات المرتبطة بيه هتفضل موجودة لكن من غير صف.")) return;
+      await deleteDoc(doc(db, "classes", btn.dataset.delClass));
+      await renderClasses();
+    }));
+
+  // تعبئة القوائم المنسدلة
+  const opts = classes.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("");
+  $("newStudentClass").innerHTML = opts || `<option value="">— لا توجد صفوف —</option>`;
+  $("examClass").innerHTML = opts || `<option value="">— لا توجد صفوف —</option>`;
+  $("studentsFilterClass").innerHTML = `<option value="">كل الصفوف</option>` + opts;
+  $("examNoClassWarn").classList.toggle("hidden", classes.length > 0);
+  await renderStudents();
+}
+
+// ---------- الطلبة ----------
+async function addStudent() {
+  const err = $("addStudentError"); hide(err);
+  const name = $("newStudentName").value.trim();
+  const code = $("newStudentCode").value.trim();
+  const classId = $("newStudentClass").value;
+  const parentPhone = $("newStudentParentPhone").value.trim();
+  if (!name || !code || !classId) {
+    err.textContent = "املأ اسم الطالب والكود والصف."; show(err); return;
+  }
+  // التأكد إن الكود مش مكرر
+  const dup = await getDocs(query(collection(db, "students"), where("code", "==", code)));
+  if (!dup.empty) { err.textContent = "الكود ده مستخدم لطالب تاني. اختار كود مختلف."; show(err); return; }
+
+  await addDoc(collection(db, "students"), { name, code, classId, parentPhone, createdAt: serverTimestamp() });
+  $("newStudentName").value = ""; $("newStudentCode").value = ""; $("newStudentParentPhone").value = "";
+  await renderStudents();
+}
+
+async function renderStudents() {
+  const filter = $("studentsFilterClass").value;
+  const classes = await getClasses();
+  const className = (id) => classes.find(c => c.id === id)?.name || "—";
+  const snap = await getDocs(collection(db, "students"));
+  let students = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+  if (filter) students = students.filter(s => s.classId === filter);
+  students.sort((a, b) => a.name.localeCompare(b.name, "ar"));
+
+  $("studentsList").innerHTML = students.map(s => `
+    <div class="list-item">
+      <div class="item-main">
+        <span class="item-title">${esc(s.name)}</span>
+        <div class="item-sub">الكود: ${esc(s.code)} — الصف: ${esc(className(s.classId))}${s.parentPhone ? " — ولي الأمر: " + esc(s.parentPhone) : ""}</div>
+      </div>
+      <div class="item-actions">
+        <button class="btn btn-danger btn-small" data-del-student="${s.id}" type="button">حذف</button>
+      </div>
+    </div>`).join("");
+  $("studentsList").querySelectorAll("[data-del-student]").forEach(btn =>
+    btn.addEventListener("click", async () => {
+      if (!confirm("حذف الطالب ده؟")) return;
+      await deleteDoc(doc(db, "students", btn.dataset.delStudent));
+      await renderStudents();
+    }));
+}
+
+// ---------- الامتحانات ----------
+async function createExam() {
+  const err = $("createExamError"); hide(err);
+  const title = $("examTitle").value.trim();
+  const classId = $("examClass").value;
+  const durationMin = parseInt($("examDuration").value, 10);
+  const startVal = $("examStartAt").value;
+  if (!title || !classId || !durationMin || durationMin < 1) {
+    err.textContent = "املأ عنوان الامتحان والصف والمدة."; show(err); return;
+  }
+  const ref = await addDoc(collection(db, "exams"), {
+    title, classId, durationMin,
+    startAt: startVal ? new Date(startVal) : null,
+    status: "draft",
+    createdAt: serverTimestamp()
+  });
+  $("examTitle").value = ""; $("examStartAt").value = "";
+  await renderExams();
+  openExamEditor(ref.id);
+}
+
+async function getExams() {
+  const snap = await getDocs(collection(db, "exams"));
+  return snap.docs.map(d => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+}
+
+async function renderExams() {
+  const [exams, classes] = await Promise.all([getExams(), getClasses()]);
+  const className = (id) => classes.find(c => c.id === id)?.name || "—";
+  $("examsList").innerHTML = exams.map(e => `
+    <div class="list-item">
+      <div class="item-main">
+        <span class="item-title">${esc(e.title)}</span>
+        <span class="status-chip ${e.status === "published" ? "status-published" : "status-draft"}">${e.status === "published" ? "منشور" : "مسودة"}</span>
+        <div class="item-sub">الصف: ${esc(className(e.classId))} — المدة: ${e.durationMin} دقيقة${e.startAt ? " — يبدأ: " + fmtDate(e.startAt) : ""}</div>
+      </div>
+      <div class="item-actions">
+        <button class="btn btn-primary btn-small" data-edit-exam="${e.id}" type="button">${e.status === "published" ? "عرض الأسئلة" : "الأسئلة والنشر"}</button>
+        <button class="btn btn-danger btn-small" data-del-exam="${e.id}" type="button">حذف</button>
+      </div>
+    </div>`).join("");
+  $("examsList").querySelectorAll("[data-edit-exam]").forEach(b =>
+    b.addEventListener("click", () => openExamEditor(b.dataset.editExam)));
+  $("examsList").querySelectorAll("[data-del-exam]").forEach(b =>
+    b.addEventListener("click", async () => {
+      if (!confirm("حذف الامتحان ده وأسئلته؟")) return;
+      const qs = await getDocs(query(collection(db, "questions"), where("examId", "==", b.dataset.delExam)));
+      await Promise.all(qs.docs.map(d => deleteDoc(d.ref)));
+      await deleteDoc(doc(db, "exams", b.dataset.delExam));
+      if (currentExamId === b.dataset.delExam) { currentExamId = null; hide($("examEditor")); }
+      await renderExams();
+    }));
+
+  // قائمة امتحانات النتائج
+  $("resultsExam").innerHTML = exams.map(e =>
+    `<option value="${e.id}">${esc(e.title)} (${e.status === "published" ? "منشور" : "مسودة"})</option>`).join("");
+}
+
+async function openExamEditor(examId) {
+  currentExamId = examId;
+  const snap = await getDoc(doc(db, "exams", examId));
+  if (!snap.exists()) return;
+  const exam = snap.data();
+  $("examEditorTitle").textContent = "أسئلة: " + exam.title;
+  $("examEditorStatus").textContent = exam.status === "published"
+    ? "الامتحان منشور — الأسئلة للعرض فقط ومش بتتعدل."
+    : "الامتحان مسودة — ضيف الأسئلة وبعدين انشره.";
+  $("questionForm").style.display = exam.status === "published" ? "none" : "";
+  $("publishExamBtn").style.display = exam.status === "published" ? "none" : "";
+  show($("examEditor"));
+  await renderQuestions();
+  $("examEditor").scrollIntoView({ behavior: "smooth" });
+}
+
+async function getQuestions(examId) {
+  const snap = await getDocs(query(collection(db, "questions"), where("examId", "==", examId)));
+  return snap.docs.map(d => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => (a.order || 0) - (b.order || 0));
+}
+
+async function renderQuestions() {
+  if (!currentExamId) return;
+  const examSnap = await getDoc(doc(db, "exams", currentExamId));
+  const isDraft = examSnap.exists() && examSnap.data().status === "draft";
+  const questions = await getQuestions(currentExamId);
+  const letters = ["أ", "ب", "ج", "د"];
+  $("questionsList").innerHTML = questions.map((q, i) => `
+    <div class="list-item">
+      <div class="item-main">
+        <span class="item-title">س${i + 1} (${q.type === "mcq" ? "اختياري" : "مقالي"} — ${q.marks} درجة)</span>
+        <div>${esc(q.text)}</div>
+        ${q.imageUrl ? `<img class="question-img" src="${esc(q.imageUrl)}" alt="صورة السؤال">` : ""}
+        ${q.type === "mcq" ? `<div class="item-sub">${q.options.map((o, j) =>
+          `${letters[j]}) ${esc(o)}${j === q.correctIndex ? " ✅" : ""}`).join(" &nbsp; ")}</div>` : ""}
+      </div>
+      ${isDraft ? `<div class="item-actions"><button class="btn btn-danger btn-small" data-del-q="${q.id}" type="button">حذف</button></div>` : ""}
+    </div>`).join("");
+  $("questionsList").querySelectorAll("[data-del-q]").forEach(b =>
+    b.addEventListener("click", async () => {
+      await deleteDoc(doc(db, "questions", b.dataset.delQ));
+      await renderQuestions();
+    }));
+}
+
+// معاينة صورة السؤال المرفوعة
+let pendingImageData = "";
+function previewQuestionImage() {
+  const file = $("qImageFile").files[0];
+  pendingImageData = "";
+  hide($("qImagePreview"));
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      // تصغير الصورة عشان حجم المستند في Firestore يفضل صغير
+      const maxW = 900;
+      const scale = Math.min(1, maxW / img.width);
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+      pendingImageData = canvas.toDataURL("image/jpeg", 0.8);
+      $("qImagePreview").src = pendingImageData;
+      show($("qImagePreview"));
+    };
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+async function addQuestion() {
+  const err = $("addQuestionError"); hide(err);
+  if (!currentExamId) return;
+  const type = $("qType").value;
+  const text = $("qText").value.trim();
+  const marks = parseFloat($("qMarks").value);
+  const imageUrl = pendingImageData || $("qImageUrl").value.trim();
+  if (!text || !marks || marks <= 0) { err.textContent = "اكتب نص السؤال ودرجته."; show(err); return; }
+  if (imageUrl && imageUrl.length > 900000) {
+    err.textContent = "الصورة كبيرة أوي. استخدم رابط صورة أو صورة أصغر."; show(err); return;
+  }
+
+  const data = { examId: currentExamId, type, text, imageUrl, marks, createdAt: serverTimestamp() };
+  if (type === "mcq") {
+    const options = [0, 1, 2, 3].map(i => $("qOpt" + i).value.trim());
+    if (options.some(o => !o)) { err.textContent = "الاختياري لازم 4 اختيارات كاملة."; show(err); return; }
+    data.options = options;
+    data.correctIndex = parseInt(document.querySelector('input[name="qCorrect"]:checked').value, 10);
+  }
+  const existing = await getQuestions(currentExamId);
+  data.order = existing.length;
+
+  await addDoc(collection(db, "questions"), data);
+  $("qText").value = ""; $("qImageUrl").value = ""; $("qImageFile").value = "";
+  pendingImageData = ""; hide($("qImagePreview"));
+  [0, 1, 2, 3].forEach(i => { $("qOpt" + i).value = ""; });
+  await renderQuestions();
+}
+
+async function publishExam() {
+  const err = $("publishError"); hide(err);
+  if (!currentExamId) return;
+  const questions = await getQuestions(currentExamId);
+  if (questions.length === 0) { err.textContent = "لازم تضيف سؤال واحد على الأقل قبل النشر."; show(err); return; }
+  const examSnap = await getDoc(doc(db, "exams", currentExamId));
+  const exam = examSnap.data();
+  await updateDoc(doc(db, "exams", currentExamId), { status: "published", publishedAt: serverTimestamp() });
+
+  // إشعارات لطلبة الصف وأولياء أمورهم
+  const studentsSnap = await getDocs(query(collection(db, "students"), where("classId", "==", exam.classId)));
+  for (const d of studentsSnap.docs) {
+    const s = { id: d.id, ...d.data() };
+    await notifyStudentAndParent(s, "exam_published",
+      `امتحان جديد: «${exam.title}» — المدة ${exam.durationMin} دقيقة${exam.startAt ? " — يبدأ " + fmtDate(exam.startAt) : ""}.`);
+  }
+  await renderExams();
+  await openExamEditor(currentExamId);
+}
+
+// ---------- تصحيح المقالي ----------
+async function getPendingEssays() {
+  const snap = await getDocs(collection(db, "attempts"));
+  const attempts = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+  const pending = [];
+  for (const a of attempts) {
+    const questions = await getQuestions(a.examId);
+    const essays = questions.filter(q => q.type === "essay");
+    for (const q of essays) {
+      if (a.essayGrades?.[q.id] === undefined) pending.push({ attempt: a, question: q });
+    }
+  }
+  return pending;
+}
+
+async function updateGradingBadge() {
+  const pending = await getPendingEssays();
+  const badge = $("gradingBadge");
+  badge.textContent = pending.length;
+  badge.classList.toggle("hidden", pending.length === 0);
+}
+
+async function renderGradingQueue() {
+  const pending = await getPendingEssays();
+  const list = $("gradingList");
+  if (pending.length === 0) { list.innerHTML = `<p class="hint">مفيش إجابات مقالية مستنية تصحيح. 🎉</p>`; return; }
+  const studentsSnap = await getDocs(collection(db, "students"));
+  const studentName = (id) => studentsSnap.docs.find(d => d.id === id)?.data().name || "—";
+  const exams = await getExams();
+  const examTitle = (id) => exams.find(e => e.id === id)?.title || "—";
+
+  list.innerHTML = pending.map((p, i) => `
+    <div class="list-item">
+      <div class="item-main">
+        <span class="item-title">${esc(studentName(p.attempt.studentId))}</span>
+        <div class="item-sub">الامتحان: ${esc(examTitle(p.attempt.examId))}</div>
+        <div><strong>السؤال:</strong> ${esc(p.question.text)} (${p.question.marks} درجة)</div>
+        ${p.question.imageUrl ? `<img class="question-img" src="${esc(p.question.imageUrl)}" alt="صورة السؤال">` : ""}
+        <div><strong>إجابة الطالب:</strong> ${esc(p.attempt.answers?.[p.question.id] || "(من غير إجابة)")}</div>
+        <div class="row" style="margin-top:8px">
+          <input type="number" min="0" max="${p.question.marks}" step="0.25" id="grade-${i}" placeholder="الدرجة من ${p.question.marks}" style="max-width:160px">
+          <button class="btn btn-green btn-small" data-grade="${i}" type="button">اعتماد الدرجة</button>
+        </div>
+      </div>
+    </div>`).join("");
+
+  list.querySelectorAll("[data-grade]").forEach(btn =>
+    btn.addEventListener("click", async () => {
+      const i = parseInt(btn.dataset.grade, 10);
+      const p = pending[i];
+      const val = parseFloat($("grade-" + i).value);
+      if (isNaN(val) || val < 0 || val > p.question.marks) {
+        alert("اكتب درجة صحيحة بين 0 و " + p.question.marks); return;
+      }
+      await gradeEssay(p.attempt, p.question, val);
+      await renderGradingQueue();
+      await updateGradingBadge();
+    }));
+}
+
+async function gradeEssay(attempt, question, val) {
+  const essayGrades = { ...(attempt.essayGrades || {}), [question.id]: val };
+  const questions = await getQuestions(attempt.examId);
+  const essays = questions.filter(q => q.type === "essay");
+  const allGraded = essays.every(q => essayGrades[q.id] !== undefined);
+  const essayScore = essays.reduce((sum, q) => sum + (essayGrades[q.id] || 0), 0);
+  const finalScore = (attempt.mcqScore || 0) + essayScore;
+  const totalMarks = questions.reduce((sum, q) => sum + q.marks, 0);
+
+  await updateDoc(doc(db, "attempts", attempt.id), {
+    essayGrades, finalScore,
+    status: allGraded ? "graded" : "submitted"
+  });
+
+  if (allGraded) {
+    const studentSnap = await getDoc(doc(db, "students", attempt.studentId));
+    const examSnap = await getDoc(doc(db, "exams", attempt.examId));
+    if (studentSnap.exists() && examSnap.exists()) {
+      const s = { id: studentSnap.id, ...studentSnap.data() };
+      await notifyStudentAndParent(s, "grade_approved",
+        `درجة «${s.name}» في امتحان «${examSnap.data().title}»: ${finalScore} من ${totalMarks}.`);
+    }
+  }
+}
+
+// ---------- النتائج ----------
+async function renderResults() {
+  const examId = $("resultsExam").value;
+  const list = $("resultsList");
+  if (!examId) { list.innerHTML = ""; return; }
+  const [attemptsSnap, studentsSnap, questions] = await Promise.all([
+    getDocs(query(collection(db, "attempts"), where("examId", "==", examId))),
+    getDocs(collection(db, "students")),
+    getQuestions(examId)
+  ]);
+  const totalMarks = questions.reduce((s, q) => s + q.marks, 0);
+  const studentName = (id) => studentsSnap.docs.find(d => d.id === id)?.data().name || "—";
+  const attempts = attemptsSnap.docs.map(d => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => (b.finalScore ?? -1) - (a.finalScore ?? -1));
+
+  list.innerHTML = attempts.map(a => `
+    <div class="list-item">
+      <div class="item-main">
+        <span class="item-title">${esc(studentName(a.studentId))}</span>
+        <span class="status-chip ${a.status === "graded" ? "status-done" : "status-pending"}">${a.status === "graded" ? "درجة نهائية" : "مستني تصحيح المقالي"}</span>
+        <div class="item-sub">الاختياري: ${a.mcqScore ?? 0} — المجموع: ${a.finalScore ?? a.mcqScore ?? 0} من ${totalMarks} — سلّم: ${fmtDate(a.submittedAt)}</div>
+      </div>
+    </div>`).join("");
+}
+
+// ---------- إشعارات المدرس ----------
+async function renderTeacherNotifications() {
+  const snap = await getDocs(collection(db, "notifications"));
+  const items = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0))
+    .slice(0, 100);
+  $("notificationsList").innerHTML = items.map(n => `
+    <div class="list-item">
+      <div class="item-main">
+        <span class="item-title">${n.target === "parent" ? "ولي أمر" : "طالب"}: ${esc(n.studentName)}</span>
+        <div>${esc(n.message)}</div>
+        <div class="item-sub">${fmtDate(n.createdAt)}</div>
+      </div>
+    </div>`).join("");
+}
+
+// ---------- الإعدادات ----------
+async function loadSettings() {
+  const snap = await getDoc(doc(db, "settings", "site"));
+  if (snap.exists()) $("platformUrl").value = snap.data().platformUrl || "";
+}
+
+async function saveSettings() {
+  await setDoc(doc(db, "settings", "site"), { platformUrl: $("platformUrl").value.trim() }, { merge: true });
+  show($("settingsSaved"));
+  setTimeout(() => hide($("settingsSaved")), 2500);
+}
+
+async function changePin() {
+  const msg = $("changePinMsg");
+  const pin = $("newPin").value.trim();
+  const confirmPin = $("newPinConfirm").value.trim();
+  msg.className = "error-text";
+  if (pin.length < 4) { msg.textContent = "الرقم السري لازم يكون 4 خانات فأكثر."; show(msg); return; }
+  if (pin !== confirmPin) { msg.textContent = "الرقم السري والتأكيد مش زي بعض."; show(msg); return; }
+  await updateDoc(doc(db, "settings", "teacher"), { pinHash: await sha256(pin) });
+  msg.className = "success-text";
+  msg.textContent = "اتغير الرقم السري ✅";
+  show(msg);
+  $("newPin").value = ""; $("newPinConfirm").value = "";
+}
+
+// ============================================================
+// شاشة الطالب
+// ============================================================
+async function enterStudent() {
+  showScreen("studentScreen");
+  $("studentWelcome").textContent = "أهلاً بيك، " + session.name + " 👋";
+
+  // رابط المنصة
+  const siteSnap = await getDoc(doc(db, "settings", "site"));
+  const platformUrl = siteSnap.exists() ? siteSnap.data().platformUrl : "";
+  if (platformUrl) { $("platformLink").href = platformUrl; show($("platformLink")); }
+  else hide($("platformLink"));
+
+  await renderStudentExams();
+  await renderStudentNotifications();
+}
+
+async function renderStudentExams() {
+  const [exams, attemptsSnap] = await Promise.all([
+    getExams(),
+    getDocs(query(collection(db, "attempts"), where("studentId", "==", session.studentId)))
+  ]);
+  const attempts = attemptsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+  const now = new Date();
+  const mine = exams.filter(e => e.classId === session.classId && e.status === "published");
+
+  $("studentExamsList").innerHTML = mine.map(e => {
+    const attempt = attempts.find(a => a.examId === e.id);
+    const startAt = e.startAt ? (e.startAt.toDate ? e.startAt.toDate() : new Date(e.startAt)) : null;
+    const notYet = startAt && startAt > now;
+    let action = "";
+    if (attempt) action = `<button class="btn btn-primary btn-small" data-result="${attempt.id}" type="button">عرض النتيجة</button>`;
+    else if (notYet) action = `<span class="status-chip status-pending">يبدأ ${fmtDate(startAt)}</span>`;
+    else action = `<button class="btn btn-green btn-small" data-start="${e.id}" type="button">ابدأ الامتحان</button>`;
+    return `
+    <div class="list-item">
+      <div class="item-main">
+        <span class="item-title">${esc(e.title)}</span>
+        <div class="item-sub">المدة: ${e.durationMin} دقيقة${attempt ? " — " + (attempt.status === "graded" ? "الدرجة: " + attempt.finalScore : "سلّمت، مستني تصحيح المقالي") : ""}</div>
+      </div>
+      <div class="item-actions">${action}</div>
+    </div>`;
+  }).join("") || `<p class="hint">مفيش امتحانات منشورة لصفك دلوقتي.</p>`;
+
+  $("studentExamsList").querySelectorAll("[data-start]").forEach(b =>
+    b.addEventListener("click", () => startExam(b.dataset.start)));
+  $("studentExamsList").querySelectorAll("[data-result]").forEach(b =>
+    b.addEventListener("click", () => showResult(b.dataset.result)));
+}
+
+async function renderStudentNotifications() {
+  const snap = await getDocs(query(collection(db, "notifications"),
+    where("studentId", "==", session.studentId), where("target", "==", "student")));
+  const items = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0))
+    .slice(0, 30);
+  $("studentNotifications").innerHTML = items.map(n => `
+    <div class="list-item">
+      <div class="item-main">
+        <div>${esc(n.message)}</div>
+        <div class="item-sub">${fmtDate(n.createdAt)}</div>
+      </div>
+    </div>`).join("") || `<p class="hint">مفيش إشعارات.</p>`;
+}
+
+// ============================================================
+// خوض الامتحان
+// ============================================================
+async function startExam(examId) {
+  clearError();
+  // دخول مرة واحدة: التأكد إنه ما سلّمش قبل كده
+  const existing = await getDocs(query(collection(db, "attempts"),
+    where("studentId", "==", session.studentId), where("examId", "==", examId)));
+  if (!existing.empty) { showError("انت سلّمت الامتحان ده قبل كده، والدخول مرة واحدة بس."); return; }
+
+  const examSnap = await getDoc(doc(db, "exams", examId));
+  if (!examSnap.exists()) { showError("الامتحان مش موجود."); return; }
+  const exam = examSnap.data();
+  const questions = await getQuestions(examId);
+  if (questions.length === 0) { showError("الامتحان ده لسه مفيهوش أسئلة."); return; }
+
+  examRun = {
+    examId, exam, questions,
+    answers: {},
+    violations: 0,
+    deadline: Date.now() + exam.durationMin * 60 * 1000,
+    timerId: null,
+    submitted: false
+  };
+
+  $("examRunTitle").textContent = exam.title;
+  $("examRunMeta").textContent = `${questions.length} سؤال — المجموع ${questions.reduce((s, q) => s + q.marks, 0)} درجة — المدة ${exam.durationMin} دقيقة`;
+  hide($("violationsWarn"));
+  renderExamQuestions();
+  showScreen("examScreen");
+
+  // ملء الشاشة إن أمكن
+  try { await document.documentElement.requestFullscreen(); } catch { /* مش متاح على كل الأجهزة */ }
+
+  // منع النسخ أثناء الامتحان
+  document.body.classList.add("no-copy");
+  document.addEventListener("contextmenu", blockCopy);
+  document.addEventListener("copy", blockCopy);
+  document.addEventListener("visibilitychange", onVisibilityChange);
+
+  tickTimer();
+  examRun.timerId = setInterval(tickTimer, 1000);
+}
+
+function blockCopy(e) { e.preventDefault(); }
+
+function onVisibilityChange() {
+  if (!examRun || examRun.submitted) return;
+  if (document.visibilityState === "hidden") {
+    examRun.violations++;
+    const warn = $("violationsWarn");
+    if (examRun.violations >= 3) {
+      warn.textContent = "خرجت من شاشة الامتحان 3 مرات — بيتم تسليم الامتحان تلقائيًا دلوقتي.";
+      show(warn);
+      submitExam(true);
+    } else {
+      warn.textContent = `⚠️ تحذير: خرجت من شاشة الامتحان (${examRun.violations} من 3). الخروج التالت هيسلّم الامتحان تلقائيًا.`;
+      show(warn);
+    }
+  }
+}
+
+function tickTimer() {
+  if (!examRun) return;
+  const remain = Math.max(0, examRun.deadline - Date.now());
+  const totalSec = Math.ceil(remain / 1000);
+  const mm = String(Math.floor(totalSec / 60)).padStart(2, "0");
+  const ss = String(totalSec % 60).padStart(2, "0");
+  const timerEl = $("examTimer");
+  timerEl.textContent = `${mm}:${ss}`;
+  timerEl.classList.toggle("low", totalSec <= 60);
+  if (remain <= 0) submitExam(true);
+}
+
+function renderExamQuestions() {
+  const letters = ["أ", "ب", "ج", "د"];
+  $("examQuestions").innerHTML = examRun.questions.map((q, i) => `
+    <div class="exam-q">
+      <div class="q-head"><span>السؤال ${i + 1}</span><span>${q.marks} درجة</span></div>
+      <div class="q-text">${esc(q.text)}</div>
+      ${q.imageUrl ? `<img class="question-img" src="${esc(q.imageUrl)}" alt="صورة السؤال">` : ""}
+      ${q.type === "mcq"
+        ? q.options.map((o, j) => `
+          <label class="choice" data-q="${q.id}" data-choice="${j}">
+            <input type="radio" name="ans-${q.id}" value="${j}">
+            <span>${letters[j]}) ${esc(o)}</span>
+          </label>`).join("")
+        : `<textarea data-essay="${q.id}" rows="4" placeholder="اكتب إجابتك هنا"></textarea>`}
+    </div>`).join("");
+
+  $("examQuestions").querySelectorAll('input[type="radio"]').forEach(r =>
+    r.addEventListener("change", () => {
+      examRun.answers[r.name.replace("ans-", "")] = parseInt(r.value, 10);
+      r.closest(".exam-q").querySelectorAll(".choice").forEach(c =>
+        c.classList.toggle("selected", c.dataset.choice === r.value));
+    }));
+  $("examQuestions").querySelectorAll("[data-essay]").forEach(t =>
+    t.addEventListener("input", () => { examRun.answers[t.dataset.essay] = t.value; }));
+}
+
+function stopExamRun() {
+  if (examRun?.timerId) clearInterval(examRun.timerId);
+  examRun = null;
+  document.body.classList.remove("no-copy");
+  document.removeEventListener("contextmenu", blockCopy);
+  document.removeEventListener("copy", blockCopy);
+  document.removeEventListener("visibilitychange", onVisibilityChange);
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+}
+
+async function submitExam(auto) {
+  if (!examRun || examRun.submitted) return;
+  if (!auto && !confirm("متأكد إنك عايز تسلّم الامتحان؟ مش هتقدر تدخله تاني.")) return;
+  examRun.submitted = true;
+  const { examId, exam, questions, answers } = examRun;
+
+  // تصحيح تلقائي للاختياري
+  let mcqScore = 0;
+  for (const q of questions) {
+    if (q.type === "mcq" && answers[q.id] === q.correctIndex) mcqScore += q.marks;
+  }
+  const hasEssay = questions.some(q => q.type === "essay");
+  const totalMarks = questions.reduce((s, q) => s + q.marks, 0);
+
+  try {
+    const ref = await addDoc(collection(db, "attempts"), {
+      examId, studentId: session.studentId,
+      answers, mcqScore,
+      essayGrades: {},
+      finalScore: hasEssay ? mcqScore : mcqScore,
+      status: hasEssay ? "submitted" : "graded",
+      submittedAt: serverTimestamp()
+    });
+
+    // إشعار انتهاء الامتحان للطالب وولي الأمر
+    const studentSnap = await getDoc(doc(db, "students", session.studentId));
+    if (studentSnap.exists()) {
+      const s = { id: studentSnap.id, ...studentSnap.data() };
+      await notifyStudentAndParent(s, "exam_ended",
+        `«${s.name}» سلّم امتحان «${exam.title}».${hasEssay ? " الدرجة النهائية هتظهر بعد تصحيح الأسئلة المقالية." : ` الدرجة: ${mcqScore} من ${totalMarks}.`}`);
+    }
+
+    stopExamRun();
+    await showResult(ref.id);
+  } catch (e) {
+    examRun.submitted = false;
+    showError("حصلت مشكلة أثناء التسليم: " + e.message);
+  }
+}
+
+// ============================================================
+// النتيجة ومراجعة الإجابات
+// ============================================================
+async function showResult(attemptId) {
+  const snap = await getDoc(doc(db, "attempts", attemptId));
+  if (!snap.exists()) return;
+  const attempt = snap.data();
+  const [examSnap, questions] = await Promise.all([
+    getDoc(doc(db, "exams", attempt.examId)),
+    getQuestions(attempt.examId)
+  ]);
+  const exam = examSnap.exists() ? examSnap.data() : { title: "الامتحان" };
+  const totalMarks = questions.reduce((s, q) => s + q.marks, 0);
+  const letters = ["أ", "ب", "ج", "د"];
+
+  $("resultTitle").textContent = "نتيجتك في «" + exam.title + "»";
+  const isFinal = attempt.status === "graded";
+
+  const review = questions.map((q, i) => {
+    const ans = attempt.answers?.[q.id];
+    if (q.type === "mcq") {
+      const ok = ans === q.correctIndex;
+      return `
+      <div class="review-item">
+        <div><strong>س${i + 1}:</strong> ${esc(q.text)}</div>
+        ${q.imageUrl ? `<img class="question-img" src="${esc(q.imageUrl)}" alt="صورة السؤال">` : ""}
+        <div>إجابتك: ${ans === undefined ? "(من غير إجابة)" : letters[ans] + ") " + esc(q.options[ans])}</div>
+        <div>الإجابة الصحيحة: ${letters[q.correctIndex]}) ${esc(q.options[q.correctIndex])}</div>
+        <div class="${ok ? "mark-ok" : "mark-bad"}">${ok ? "✅ صح" : "❌ غلط"} — ${ok ? q.marks : 0} من ${q.marks}</div>
+      </div>`;
+    }
+    const grade = attempt.essayGrades?.[q.id];
+    return `
+    <div class="review-item">
+      <div><strong>س${i + 1} (مقالي):</strong> ${esc(q.text)}</div>
+      ${q.imageUrl ? `<img class="question-img" src="${esc(q.imageUrl)}" alt="صورة السؤال">` : ""}
+      <div>إجابتك: ${esc(ans || "(من غير إجابة)")}</div>
+      <div class="${grade === undefined ? "mark-pending" : "mark-ok"}">${grade === undefined ? "⏳ مستني تصحيح المستر" : `الدرجة: ${grade} من ${q.marks}`}</div>
+    </div>`;
+  }).join("");
+
+  $("resultBody").innerHTML = `
+    <div class="score-big">${attempt.finalScore ?? attempt.mcqScore ?? 0} / ${totalMarks}</div>
+    <p class="hint">${isFinal ? "دي درجتك النهائية ✅" : "دي درجة الاختياري لحد دلوقتي — الدرجة النهائية هتظهر بعد تصحيح المقالي."}</p>
+    <div class="review-list">${review}</div>`;
+  showScreen("resultScreen");
+}
+
+// ---------------- بدء التشغيل ----------------
+init();

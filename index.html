@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>امتحانات التفاحة — المستر محمد رمضان</title>
+<meta name="description" content="منصة امتحانات المستر محمد رمضان (مستر فيزيا) لطلبة السنتر والمنصة">
+<link rel="icon" href="logo.jpg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- شريط علوي -->
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <img src="logo.jpg" alt="شعار MR التفاحة" class="brand-logo">
+      <div class="brand-text">
+        <strong>امتحانات التفاحة</strong>
+        <span>المستر محمد رمضان</span>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <span id="whoLabel" class="who-label hidden"></span>
+      <button id="logoutBtn" class="btn btn-ghost hidden" type="button">تسجيل الخروج</button>
+    </div>
+  </div>
+</header>
+
+<main class="container">
+
+  <!-- رسالة عدم اكتمال إعدادات Firebase -->
+  <section id="configWarning" class="card warning-card hidden">
+    <h2>⚠️ الموقع محتاج إعدادات Firebase</h2>
+    <p>لسه ما اتحطتش إعدادات Firebase في ملف <code>firebase-config.js</code>.</p>
+    <p>افتح الملف واملأ قيم <code>FIREBASE_CONFIG</code> من مشروعك على Firebase، وبعدين حدّث الصفحة. الخطوات الكاملة في ملف <code>README.md</code>.</p>
+  </section>
+
+  <!-- رسالة خطأ عامة -->
+  <div id="globalError" class="alert alert-error hidden"></div>
+
+  <!-- ============ شاشة الدخول ============ -->
+  <section id="loginScreen" class="screen hidden">
+    <div class="login-hero">
+      <img src="logo.jpg" alt="شعار MR التفاحة" class="hero-logo">
+      <h1>امتحانات التفاحة</h1>
+      <p class="hero-sub">منصة امتحانات المستر محمد رمضان — مستر فيزيا</p>
+    </div>
+
+    <div class="login-grid">
+      <!-- دخول المدرس -->
+      <div class="card">
+        <h2>👨‍🏫 دخول المدرس</h2>
+        <p id="pinSetupHint" class="hint hidden">أول مرة: أنشئ رقمًا سريًا (4 خانات فأكثر) واحفظه في مكان آمن بره الموقع.</p>
+        <label class="field">
+          <span id="pinLabel">الرقم السري</span>
+          <input id="teacherPin" type="password" inputmode="numeric" autocomplete="off" placeholder="••••">
+        </label>
+        <label class="field hidden" id="pinConfirmWrap">
+          <span>تأكيد الرقم السري</span>
+          <input id="teacherPinConfirm" type="password" inputmode="numeric" autocomplete="off" placeholder="••••">
+        </label>
+        <button id="teacherLoginBtn" class="btn btn-primary btn-block" type="button">دخول المدرس</button>
+        <p id="teacherLoginError" class="error-text hidden"></p>
+      </div>
+
+      <!-- دخول الطالب -->
+      <div class="card">
+        <h2>🎓 دخول الطالب</h2>
+        <p class="hint">اكتب كود الدخول اللي استلمته من المستر.</p>
+        <label class="field">
+          <span>كود الطالب</span>
+          <input id="studentCode" type="text" autocomplete="off" placeholder="مثال: TEST01">
+        </label>
+        <button id="studentLoginBtn" class="btn btn-green btn-block" type="button">دخول الطالب</button>
+        <p id="studentLoginError" class="error-text hidden"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ لوحة المدرس ============ -->
+  <section id="teacherScreen" class="screen hidden">
+    <nav class="tabs" id="teacherTabs">
+      <button class="tab active" data-tab="classesTab" type="button">الصفوف والطلبة</button>
+      <button class="tab" data-tab="examsTab" type="button">الامتحانات</button>
+      <button class="tab" data-tab="gradingTab" type="button">تصحيح المقالي <span id="gradingBadge" class="badge hidden">0</span></button>
+      <button class="tab" data-tab="resultsTab" type="button">النتائج</button>
+      <button class="tab" data-tab="notificationsTab" type="button">الإشعارات</button>
+      <button class="tab" data-tab="settingsTab" type="button">الإعدادات</button>
+    </nav>
+
+    <!-- تبويب الصفوف والطلبة -->
+    <div id="classesTab" class="tab-panel">
+      <div class="card">
+        <h3>إضافة صف</h3>
+        <div class="row">
+          <input id="newClassName" type="text" placeholder="اسم الصف — مثال: 3 ثانوي">
+          <button id="addClassBtn" class="btn btn-primary" type="button">إضافة صف</button>
+        </div>
+        <div id="classesList" class="list"></div>
+      </div>
+
+      <div class="card">
+        <h3>إضافة طالب</h3>
+        <div class="grid-2">
+          <label class="field"><span>اسم الطالب</span><input id="newStudentName" type="text" placeholder="اسم الطالب"></label>
+          <label class="field"><span>كود الدخول</span><input id="newStudentCode" type="text" placeholder="مثال: STD001"></label>
+          <label class="field"><span>الصف</span><select id="newStudentClass"></select></label>
+          <label class="field"><span>رقم ولي الأمر (اختياري)</span><input id="newStudentParentPhone" type="tel" placeholder="01xxxxxxxxx"></label>
+        </div>
+        <button id="addStudentBtn" class="btn btn-primary" type="button">إضافة طالب</button>
+        <p id="addStudentError" class="error-text hidden"></p>
+      </div>
+
+      <div class="card">
+        <h3>الطلبة</h3>
+        <label class="field"><span>فلترة حسب الصف</span><select id="studentsFilterClass"></select></label>
+        <div id="studentsList" class="list"></div>
+      </div>
+    </div>
+
+    <!-- تبويب الامتحانات -->
+    <div id="examsTab" class="tab-panel hidden">
+      <div class="card">
+        <h3>امتحان جديد</h3>
+        <div class="grid-2">
+          <label class="field"><span>عنوان الامتحان</span><input id="examTitle" type="text" placeholder="مثال: امتحان كيرشوف وأوم"></label>
+          <label class="field"><span>الصف الدراسي</span><select id="examClass"></select></label>
+          <label class="field"><span>مدة الامتحان (بالدقائق)</span><input id="examDuration" type="number" min="1" value="30"></label>
+          <label class="field"><span>موعد بدء الامتحان (اختياري)</span><input id="examStartAt" type="datetime-local"></label>
+        </div>
+        <p class="hint">اترك موعد البدء فارغًا ليكون الامتحان متاحًا فور نشره.</p>
+        <p id="examNoClassWarn" class="alert alert-warn hidden">أضف صفًا دراسيًا أولًا من قسم «الصفوف والطلبة».</p>
+        <button id="createExamBtn" class="btn btn-primary" type="button">إنشاء الامتحان (مسودة)</button>
+        <p id="createExamError" class="error-text hidden"></p>
+      </div>
+
+      <div class="card">
+        <h3>كل الامتحانات</h3>
+        <div id="examsList" class="list"></div>
+      </div>
+
+      <!-- محرر أسئلة الامتحان المختار -->
+      <div id="examEditor" class="card hidden">
+        <h3 id="examEditorTitle">أسئلة الامتحان</h3>
+        <p id="examEditorStatus" class="hint"></p>
+        <div id="questionsList" class="list"></div>
+
+        <div id="questionForm" class="sub-card">
+          <h4>إضافة سؤال</h4>
+          <div class="grid-2">
+            <label class="field"><span>نوع السؤال</span>
+              <select id="qType">
+                <option value="mcq">اختياري (4 اختيارات)</option>
+                <option value="essay">مقالي</option>
+              </select>
+            </label>
+            <label class="field"><span>درجة السؤال</span><input id="qMarks" type="number" min="0.25" step="0.25" value="1"></label>
+          </div>
+          <label class="field"><span>نص السؤال</span><textarea id="qText" rows="3" placeholder="اكتب نص السؤال"></textarea></label>
+          <label class="field"><span>صورة السؤال (رابط — اختياري)</span><input id="qImageUrl" type="url" placeholder="https://..."></label>
+          <label class="field"><span>أو رفع صورة صغيرة (اختياري)</span><input id="qImageFile" type="file" accept="image/*"></label>
+          <img id="qImagePreview" class="q-preview hidden" alt="معاينة صورة السؤال">
+
+          <div id="mcqOptions">
+            <p class="hint">اكتب الاختيارات الأربعة وعلّم على الإجابة الصحيحة:</p>
+            <div class="option-row"><input type="radio" name="qCorrect" value="0" checked><input id="qOpt0" type="text" placeholder="الاختيار أ"></div>
+            <div class="option-row"><input type="radio" name="qCorrect" value="1"><input id="qOpt1" type="text" placeholder="الاختيار ب"></div>
+            <div class="option-row"><input type="radio" name="qCorrect" value="2"><input id="qOpt2" type="text" placeholder="الاختيار ج"></div>
+            <div class="option-row"><input type="radio" name="qCorrect" value="3"><input id="qOpt3" type="text" placeholder="الاختيار د"></div>
+          </div>
+
+          <button id="addQuestionBtn" class="btn btn-primary" type="button">إضافة السؤال</button>
+          <p id="addQuestionError" class="error-text hidden"></p>
+        </div>
+
+        <div class="row">
+          <button id="publishExamBtn" class="btn btn-green" type="button">نشر الامتحان</button>
+          <button id="closeEditorBtn" class="btn btn-ghost" type="button">إغلاق المحرر</button>
+        </div>
+        <p id="publishError" class="error-text hidden"></p>
+      </div>
+    </div>
+
+    <!-- تبويب تصحيح المقالي -->
+    <div id="gradingTab" class="tab-panel hidden">
+      <div class="card">
+        <h3>تصحيح الأسئلة المقالية</h3>
+        <p class="hint">هنا تظهر إجابات الطلبة على الأسئلة المقالية اللي لسه ما اتصححتش.</p>
+        <div id="gradingList" class="list"></div>
+      </div>
+    </div>
+
+    <!-- تبويب النتائج -->
+    <div id="resultsTab" class="tab-panel hidden">
+      <div class="card">
+        <h3>نتائج الطلبة</h3>
+        <label class="field"><span>الامتحان</span><select id="resultsExam"></select></label>
+        <div id="resultsList" class="list"></div>
+      </div>
+    </div>
+
+    <!-- تبويب الإشعارات -->
+    <div id="notificationsTab" class="tab-panel hidden">
+      <div class="card">
+        <h3>سجل الإشعارات</h3>
+        <p class="hint">سجلات داخل الموقع للطالب وولي الأمر (نشر امتحان / انتهاء / اعتماد درجة). دي مش رسائل واتساب أو SMS.</p>
+        <div id="notificationsList" class="list"></div>
+      </div>
+    </div>
+
+    <!-- تبويب الإعدادات -->
+    <div id="settingsTab" class="tab-panel hidden">
+      <div class="card">
+        <h3>الإعدادات</h3>
+        <label class="field"><span>رابط منصتي التعليمية (يظهر للطلبة)</span><input id="platformUrl" type="url" placeholder="https://..."></label>
+        <button id="saveSettingsBtn" class="btn btn-primary" type="button">حفظ الإعدادات</button>
+        <p id="settingsSaved" class="success-text hidden">اتحفظت ✅</p>
+      </div>
+      <div class="card">
+        <h3>تغيير الرقم السري</h3>
+        <div class="grid-2">
+          <label class="field"><span>الرقم السري الجديد</span><input id="newPin" type="password" inputmode="numeric" autocomplete="off"></label>
+          <label class="field"><span>تأكيد الرقم السري الجديد</span><input id="newPinConfirm" type="password" inputmode="numeric" autocomplete="off"></label>
+        </div>
+        <button id="changePinBtn" class="btn btn-primary" type="button">تغيير الرقم السري</button>
+        <p id="changePinMsg" class="hidden"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ شاشة الطالب: قائمة الامتحانات ============ -->
+  <section id="studentScreen" class="screen hidden">
+    <div class="card">
+      <h2 id="studentWelcome">أهلاً بيك</h2>
+      <a id="platformLink" class="platform-link hidden" href="#" target="_blank" rel="noopener">🔗 منصتي التعليمية</a>
+      <h3>امتحاناتي</h3>
+      <div id="studentExamsList" class="list"></div>
+    </div>
+    <div class="card">
+      <h3>إشعاراتي</h3>
+      <div id="studentNotifications" class="list"></div>
+    </div>
+  </section>
+
+  <!-- ============ شاشة الامتحان (أثناء الحل) ============ -->
+  <section id="examScreen" class="screen hidden">
+    <div class="exam-head card">
+      <div>
+        <h2 id="examRunTitle">الامتحان</h2>
+        <p id="examRunMeta" class="hint"></p>
+      </div>
+      <div class="timer-box">
+        <span class="timer-label">الوقت المتبقي</span>
+        <span id="examTimer" class="timer">--:--</span>
+      </div>
+    </div>
+    <div id="violationsWarn" class="alert alert-warn hidden"></div>
+    <div id="examQuestions" class="exam-questions"></div>
+    <button id="submitExamBtn" class="btn btn-green btn-block btn-big" type="button">تسليم الامتحان</button>
+  </section>
+
+  <!-- ============ شاشة النتيجة ============ -->
+  <section id="resultScreen" class="screen hidden">
+    <div class="card result-card">
+      <img src="logo.jpg" alt="شعار MR التفاحة" class="result-logo">
+      <h2 id="resultTitle">نتيجتك</h2>
+      <div id="resultBody"></div>
+      <div class="row center">
+        <button id="backToExamsBtn" class="btn btn-primary" type="button">رجوع لامتحاناتي</button>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer class="footer">
+  <p>امتحانات التفاحة — المستر محمد رمضان (مستر فيزيا)</p>
+</footer>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
