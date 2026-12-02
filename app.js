@@ -237,7 +237,7 @@ async function studentLogin() {
     const snap = await getDocs(q);
     if (snap.empty) { err.textContent = "الكود ده مش موجود. تأكد من الكود وحاول تاني."; show(err); return; }
     const s = snap.docs[0];
-    session = { role: "student", studentId: s.id, name: s.data().name, classId: s.data().classId };
+    session = { role: "student", studentId: s.id, name: s.data().name, code: s.data().code, classId: s.data().classId };
     saveSession();
     updateTopbar();
     $("studentCode").value = "";
@@ -953,6 +953,7 @@ function renderExamQuestions() {
   $("examQuestions").innerHTML = examRun.questions.map((q, i) => `
     <div class="exam-q">
       <div class="q-head"><span>السؤال ${i + 1}</span><span>${q.marks} درجة</span></div>
+      <div class="q-student">👤 ${esc(session?.name || "")}${session?.code ? " — كود: " + esc(session.code) : ""}</div>
       <div class="q-text">${esc(q.text)}</div>
       ${q.imageUrl ? `<img class="question-img" src="${esc(q.imageUrl)}" alt="صورة السؤال">` : ""}
       ${q.type === "mcq"
@@ -1076,7 +1077,20 @@ function calcKey(k) {
          .replace("asin(", "asinh(").replace("acos(", "acosh(").replace("atan(", "atanh(");
     calcHyp = false;
   }
-  if (k === "=" || k === "CALC") {
+  if (k === "CALC") {
+    // زي كاسيو: يسأل عن قيمة كل متغير في التعبير وبعدين يحسب
+    const vars = [...new Set((calcExpr.match(/(?<![a-zA-Z])[ABCDEFXY](?![a-zA-Z(])/g) || []))];
+    for (const v of vars) {
+      const val = prompt(`قيمة ${v}؟`, calcVars[v]);
+      if (val === null) return calcShow();
+      const n = parseFloat(val);
+      if (!isNaN(n)) calcVars[v] = n;
+    }
+    try { calcAns = calcEval(calcExpr); calcExpr = String(calcAns); }
+    catch { calcExpr = "خطأ"; }
+    return calcShow();
+  }
+  if (k === "=") {
     try { calcAns = calcEval(calcExpr); calcExpr = String(calcAns); }
     catch { calcExpr = "خطأ"; }
     return calcShow();

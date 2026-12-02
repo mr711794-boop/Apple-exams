@@ -391,4 +391,12 @@ body::before{
 /* علامة مائية باسم الطالب + إخفاء المحتوى عند فقدان التركيز */
 .exam-watermark{position:fixed;inset:0;z-index:40;pointer-events:none;display:flex;flex-wrap:wrap;align-content:space-around;justify-content:space-around;opacity:.10;font-size:20px;font-weight:700;color:#8a2b20;transform:rotate(-18deg)}
 .exam-watermark span{margin:30px}
-body.exam-blur #examQuestions{filter:blur(10px)}
+body.exam-blur #examQuestions{filter:blur(14px);opacity:.04}
+
+/* آلة أكبر وأوضح */
+.calc-panel{width:min(430px,96vw);left:8px}
+.calc-display{font-size:28px;min-height:44px;padding:12px}
+.calc-grid6 button{padding:13px 0;font-size:15px}
+.calc-grid6 .k-num{font-size:19px}
+
+.q-student{font-size:.82rem;color:var(--apple-red);font-weight:700;margin:-2px 0 6px}
