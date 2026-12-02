@@ -912,6 +912,11 @@ async function startExam(examId) {
   document.addEventListener("contextmenu", blockCopy);
   document.addEventListener("copy", blockCopy);
   document.addEventListener("visibilitychange", onVisibilityChange);
+  const wm = $("examWatermark");
+  if (wm && session?.name) {
+    const label = session.name;
+    wm.innerHTML = Array(12).fill(`<span>${esc(label)}</span>`).join("");
+  }
 
   tickTimer();
   examRun.timerId = setInterval(tickTimer, 1000);
@@ -980,7 +985,11 @@ function renderExamQuestions() {
     });
   });
   window.addEventListener("focus", () => {
+    document.body.classList.remove("exam-blur");
     setTimeout(() => { if (examRun) examRun.pickingImage = false; }, 1500);
+  });
+  window.addEventListener("blur", () => {
+    if (examRun && !examRun.submitted) document.body.classList.add("exam-blur");
   });
 }
 
@@ -1015,7 +1024,7 @@ let calcAns = 0;
 let calcShift = false, calcAlpha = false, calcHyp = false, calcSto = false;
 let calcDeg = true, calcFrac = false;
 const calcVars = { A: 0, B: 0, C: 0, D: 0, E: 0, F: 0, X: 0, Y: 0, M: 0 };
-const alphaMap = { "(-)": "A", "hyp": "C", "sin(": "D", "cos(": "E", "tan(": "F", ")": "X", "S⇔D": "Y", "M+": "M" };
+const alphaMap = { "(-)": "A", "hyp": "C", "sin(": "D", "cos(": "E", "tan(": "F", ")": "X", "S⇔D": "Y" };
 const shiftMap = {
   "sin(": "asin(", "cos(": "acos(", "tan(": "atan(",
   "log(": "10^(", "ln(": "e^(", "√(": "∛(", "^2": "^3",
@@ -1185,6 +1194,8 @@ function stopExamRun() {
   document.removeEventListener("contextmenu", blockCopy);
   document.removeEventListener("copy", blockCopy);
   document.removeEventListener("visibilitychange", onVisibilityChange);
+  const wm = $("examWatermark"); if (wm) wm.innerHTML = "";
+  document.body.classList.remove("exam-blur");
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 }
 

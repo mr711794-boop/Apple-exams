@@ -269,6 +269,7 @@
     </div>
     <div id="violationsWarn" class="alert alert-warn hidden"></div>
     <div id="examQuestions" class="exam-questions"></div>
+    <div id="examWatermark" class="exam-watermark"></div>
     <button id="calcToggle" class="calc-toggle" type="button">🧮 آلة حاسبة</button>
     <div id="calcPanel" class="calc-panel hidden">
       <div class="calc-mode">
@@ -279,14 +280,13 @@
         <div class="calc-ind"><span id="calcIndShift"></span> <span id="calcIndAlpha"></span> <span id="calcIndMode">DEG</span></div>
         <div id="calcDisplay" class="calc-display">0</div>
         <div class="calc-grid6">
-          <button type="button" data-k="SHIFT" class="k-shift">SHIFT</button><button type="button" data-k="ALPHA" class="k-alpha">ALPHA</button><button type="button" data-k="MODE">MODE</button><button type="button" data-k="◀">◀</button><button type="button" data-k="CALC">CALC</button><button type="button" data-k="AC" class="k-ac">AC</button>
+          <button type="button" data-k="SHIFT" class="k-shift">SHIFT</button><button type="button" data-k="ALPHA" class="k-alpha">ALPHA</button><button type="button" data-k="MODE">MODE</button><button type="button" data-k="CALC">CALC</button><button type="button" data-k="DEL">DEL</button><button type="button" data-k="AC" class="k-ac">AC</button>
           <button type="button" data-k="x⁻¹">x⁻¹</button><button type="button" data-k="log(">log</button><button type="button" data-k="ln(">ln</button><button type="button" data-k="√(">√</button><button type="button" data-k="^2">x²</button><button type="button" data-k="^">x^y</button>
           <button type="button" data-k="(-)">(−)</button><button type="button" data-k="hyp">hyp</button><button type="button" data-k="sin(">sin</button><button type="button" data-k="cos(">cos</button><button type="button" data-k="tan(">tan</button><button type="button" data-k="÷">÷</button>
-          <button type="button" data-k="RCL">RCL</button><button type="button" data-k="STO">STO</button><button type="button" data-k="(">(</button><button type="button" data-k=")">)</button><button type="button" data-k="S⇔D">S⇔D</button><button type="button" data-k="M+">M+</button>
-          <button type="button" data-k="7" class="k-num">7</button><button type="button" data-k="8" class="k-num">8</button><button type="button" data-k="9" class="k-num">9</button><button type="button" data-k="DEL">DEL</button><button type="button" data-k="×">×</button><button type="button" data-k="−">−</button>
-          <button type="button" data-k="4" class="k-num">4</button><button type="button" data-k="5" class="k-num">5</button><button type="button" data-k="6" class="k-num">6</button><button type="button" data-k="+">+</button><button type="button" data-k="Ans">Ans</button><button type="button" data-k="EXP">EXP</button>
-          <button type="button" data-k="1" class="k-num">1</button><button type="button" data-k="2" class="k-num">2</button><button type="button" data-k="3" class="k-num">3</button><button type="button" data-k=".">.</button><button type="button" data-k="π">π</button><button type="button" data-k="e">e</button>
-          <button type="button" data-k="0" class="k-num" style="grid-column:span 2">0</button><button type="button" data-k="×10^">×10ˣ</button><button type="button" data-k="!">x!</button><button type="button" data-k="%">%</button><button type="button" data-k="=" class="k-eq">=</button>
+          <button type="button" data-k="(">(</button><button type="button" data-k=")">)</button><button type="button" data-k="STO">STO</button><button type="button" data-k="S⇔D">S⇔D</button><button type="button" data-k="×10^">×10ˣ</button><button type="button" data-k="%">%</button>
+          <button type="button" data-k="7" class="k-num">7</button><button type="button" data-k="8" class="k-num">8</button><button type="button" data-k="9" class="k-num">9</button><button type="button" data-k="×">×</button><button type="button" data-k="−">−</button><button type="button" data-k="Ans">Ans</button>
+          <button type="button" data-k="4" class="k-num">4</button><button type="button" data-k="5" class="k-num">5</button><button type="button" data-k="6" class="k-num">6</button><button type="button" data-k="+">+</button><button type="button" data-k="π">π</button><button type="button" data-k="e">e</button>
+          <button type="button" data-k="1" class="k-num">1</button><button type="button" data-k="2" class="k-num">2</button><button type="button" data-k="3" class="k-num">3</button><button type="button" data-k=".">.</button><button type="button" data-k="0" class="k-num">0</button><button type="button" data-k="=" class="k-eq">=</button>
         </div>
       </div>
       <div id="calcEq" class="calc-solve hidden">

@@ -384,3 +384,11 @@ body::before{
 .calc-grid6 .k-ac{background:#e07b39;color:#fff}
 .calc-grid6 .k-eq{background:#3fae4a;color:#fff}
 .regrade-panel{background:var(--bg-soft);border:1px solid var(--card-border);border-radius:10px;padding:10px;margin-top:8px}
+
+/* الآلة الحاسبة باتجاه ثابت زي كاسيو */
+.calc-panel{direction:ltr}
+.calc-grid6{direction:ltr}
+/* علامة مائية باسم الطالب + إخفاء المحتوى عند فقدان التركيز */
+.exam-watermark{position:fixed;inset:0;z-index:40;pointer-events:none;display:flex;flex-wrap:wrap;align-content:space-around;justify-content:space-around;opacity:.10;font-size:20px;font-weight:700;color:#8a2b20;transform:rotate(-18deg)}
+.exam-watermark span{margin:30px}
+body.exam-blur #examQuestions{filter:blur(10px)}
