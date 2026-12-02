@@ -964,7 +964,8 @@ function renderExamQuestions() {
           </label>`).join("")
         : `<textarea data-essay="${q.id}" rows="4" placeholder="اكتب إجابتك هنا"></textarea>
            <div class="essay-img-row">
-             <label class="btn btn-small">📷 ارفع صورة الحل 🍎<input type="file" accept="image/*" data-essay-img="${q.id}" hidden></label>
+             <label class="btn btn-small">📷 صوّر الحل بالكاميرا 🍎<input type="file" accept="image/*" capture="environment" data-essay-img="${q.id}" hidden></label>
+             <label class="btn btn-small btn-ghost">🖼️ اختر صورة من المعرض<input type="file" accept="image/*" data-essay-img="${q.id}" hidden></label>
              <span class="hint">أو اكتب الإجابة نص فوق</span>
            </div>
            <img class="question-img hidden" data-essay-preview="${q.id}" alt="صورة الحل">`}
