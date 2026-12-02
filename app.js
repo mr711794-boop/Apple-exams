@@ -131,6 +131,7 @@ function bindEvents() {
   $("teacherPin").addEventListener("keydown", e => { if (e.key === "Enter") teacherLogin(); });
   $("studentLoginBtn").addEventListener("click", studentLogin);
   $("studentCode").addEventListener("keydown", e => { if (e.key === "Enter") studentLogin(); });
+  $("studentName").addEventListener("keydown", e => { if (e.key === "Enter") studentLogin(); });
   $("logoutBtn").addEventListener("click", logout);
 
   // تبويبات المدرس
@@ -229,18 +230,24 @@ async function teacherLogin() {
 async function studentLogin() {
   clearError();
   const code = $("studentCode").value.trim();
+  const nameIn = $("studentName").value.trim();
   const err = $("studentLoginError");
   hide(err);
-  if (!code) { err.textContent = "اكتب كود الطالب."; show(err); return; }
+  if (!nameIn || !code) { err.textContent = "اكتب اسمك وكود الطالب."; show(err); return; }
   try {
     const q = query(collection(db, "students"), where("code", "==", code));
     const snap = await getDocs(q);
     if (snap.empty) { err.textContent = "الكود ده مش موجود. تأكد من الكود وحاول تاني."; show(err); return; }
     const s = snap.docs[0];
+    const norm = (t) => (t || "").trim().replace(/\s+/g, " ").replace(/ـ/g, "").toLowerCase();
+    if (norm(s.data().name) !== norm(nameIn)) {
+      err.textContent = "الاسم أو الكود مش صح. اكتب اسمك زي ما هو مسجل عند المستر بالظبط.";
+      show(err); return;
+    }
     session = { role: "student", studentId: s.id, name: s.data().name, code: s.data().code, classId: s.data().classId };
     saveSession();
     updateTopbar();
-    $("studentCode").value = "";
+    $("studentCode").value = ""; $("studentName").value = "";
     await enterStudent();
   } catch (e) {
     err.textContent = "حصلت مشكلة: " + e.message; show(err);
