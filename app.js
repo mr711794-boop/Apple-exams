@@ -471,7 +471,7 @@ async function addQuestion() {
   const text = $("qText").value.trim();
   const marks = parseFloat($("qMarks").value);
   const imageUrl = pendingImageData || $("qImageUrl").value.trim();
-  if (!text || !marks || marks <= 0) { err.textContent = "اكتب نص السؤال ودرجته."; show(err); return; }
+  if ((!text && !imageUrl) || !marks || marks <= 0) { err.textContent = "اكتب نص السؤال أو أضف صورة، وحدد الدرجة."; show(err); return; }
   if (imageUrl && imageUrl.length > 900000) {
     err.textContent = "الصورة كبيرة أوي. استخدم رابط صورة أو صورة أصغر."; show(err); return;
   }
@@ -519,6 +519,7 @@ async function getPendingEssays() {
   const attempts = snap.docs.map(d => ({ id: d.id, ...d.data() }));
   const pending = [];
   for (const a of attempts) {
+    if (a.status === "reset") continue;
     const questions = await getQuestions(a.examId);
     const essays = questions.filter(q => q.type === "essay");
     for (const q of essays) {
@@ -598,6 +599,15 @@ async function gradeEssay(attempt, question, val) {
   }
 }
 
+async function resetAttempt(attemptId) {
+  if (!confirm("هتفتح المحاولة من جديد للطالب وهتتمسح درجته الحالية. متأكد؟")) return;
+  await updateDoc(doc(db, "attempts", attemptId), {
+    status: "reset", answers: {}, essayGrades: {},
+    mcqScore: null, finalScore: null, resetAt: serverTimestamp()
+  });
+  await renderResults();
+}
+
 // ---------- النتائج ----------
 async function renderResults() {
   const examId = $("resultsExam").value;
@@ -611,6 +621,7 @@ async function renderResults() {
   const totalMarks = questions.reduce((s, q) => s + q.marks, 0);
   const studentName = (id) => studentsSnap.docs.find(d => d.id === id)?.data().name || "—";
   const attempts = attemptsSnap.docs.map(d => ({ id: d.id, ...d.data() }))
+    .filter(a => a.status !== "reset")
     .sort((a, b) => (b.finalScore ?? -1) - (a.finalScore ?? -1));
 
   list.innerHTML = attempts.map(a => `
@@ -620,7 +631,10 @@ async function renderResults() {
         <span class="status-chip ${a.status === "graded" ? "status-done" : "status-pending"}">${a.status === "graded" ? "درجة نهائية" : "مستني تصحيح المقالي"}</span>
         <div class="item-sub">الاختياري: ${a.mcqScore ?? 0} — المجموع: ${a.finalScore ?? a.mcqScore ?? 0} من ${totalMarks} — سلّم: ${fmtDate(a.submittedAt)}</div>
       </div>
+      <div class="item-actions"><button class="btn btn-small" data-reset="${a.id}" type="button">إعادة المحاولة 🍎</button></div>
     </div>`).join("");
+  list.querySelectorAll("[data-reset]").forEach(b =>
+    b.addEventListener("click", () => resetAttempt(b.dataset.reset)));
 }
 
 // ---------- إشعارات المدرس ----------
@@ -692,7 +706,7 @@ async function renderStudentExams() {
   const mine = exams.filter(e => e.classId === session.classId && e.status === "published");
 
   $("studentExamsList").innerHTML = mine.map(e => {
-    const attempt = attempts.find(a => a.examId === e.id);
+    const attempt = attempts.find(a => a.examId === e.id && a.status !== "reset");
     const startAt = e.startAt ? (e.startAt.toDate ? e.startAt.toDate() : new Date(e.startAt)) : null;
     const notYet = startAt && startAt > now;
     let action = "";
@@ -738,7 +752,7 @@ async function startExam(examId) {
   // دخول مرة واحدة: التأكد إنه ما سلّمش قبل كده
   const existing = await getDocs(query(collection(db, "attempts"),
     where("studentId", "==", session.studentId), where("examId", "==", examId)));
-  if (!existing.empty) { showError("انت سلّمت الامتحان ده قبل كده، والدخول مرة واحدة بس."); return; }
+  if (existing.docs.some(d => d.data().status !== "reset")) { showError("انت سلّمت الامتحان ده قبل كده، والدخول مرة واحدة بس."); return; }
 
   const examSnap = await getDoc(doc(db, "exams", examId));
   if (!examSnap.exists()) { showError("الامتحان مش موجود."); return; }
