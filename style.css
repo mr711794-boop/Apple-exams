@@ -1,19 +1,19 @@
 /* امتحانات التفاحة — ألوان مستوحاة من شعار MR التفاحة */
 :root {
-  --bg: #0d1117;
-  --bg-soft: #131a24;
-  --card: #182130;
-  --card-border: #263449;
-  --text: #f2f5f9;
-  --muted: #9db2c8;
+  --bg: #f7f3ea;
+  --bg-soft: #fffdf7;
+  --card: #ffffff;
+  --card-border: #e3d9c6;
+  --text: #23202a;
+  --muted: #6b6f7a;
   --apple-red: #e63a2e;
   --apple-orange: #f07b3f;
   --leaf-green: #3fae4a;
   --leaf-green-dark: #2c7a35;
-  --warn-bg: #4a2b12;
-  --warn-border: #a86a1e;
-  --error-bg: #4a1714;
-  --error-border: #a8322a;
+  --warn-bg: #fdf3e0;
+  --warn-border: #d9a441;
+  --error-bg: #fdecea;
+  --error-border: #d66;
   --radius: 14px;
 }
 
@@ -32,7 +32,7 @@ html, body {
 
 /* ---------- الشريط العلوي ---------- */
 .topbar {
-  background: linear-gradient(90deg, #10161f, #161e2b);
+  background: linear-gradient(90deg, #fffdf7, #f3ecdd);
   border-bottom: 2px solid var(--apple-red);
   position: sticky;
   top: 0;
@@ -162,7 +162,7 @@ textarea { resize: vertical; }
 @media (min-width: 640px) { .grid-2 { grid-template-columns: 1fr 1fr; } }
 
 .hint { color: var(--muted); font-size: 0.88rem; }
-.error-text { color: #ff8a80; font-size: 0.9rem; }
+.error-text { color: #c62828; font-size: 0.9rem; }
 .success-text { color: var(--leaf-green); font-size: 0.9rem; }
 
 .alert {
@@ -238,10 +238,10 @@ textarea { resize: vertical; }
   font-size: 0.78rem;
   font-weight: 700;
 }
-.status-draft { background: #4a3a12; color: #ffd54f; }
-.status-published { background: #123d1c; color: #7be495; }
-.status-done { background: #12324a; color: #7cc4ff; }
-.status-pending { background: #4a2b12; color: #ffb74d; }
+.status-draft { background: #fdf3e0; color: #8a6d1a; }
+.status-published { background: #e6f4ea; color: #1e7a34; }
+.status-done { background: #e3f0fb; color: #1565c0; }
+.status-pending { background: #fdf0e0; color: #b26a00; }
 
 /* ---------- محرر الأسئلة ---------- */
 .option-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
@@ -290,9 +290,9 @@ textarea { resize: vertical; }
   cursor: pointer;
 }
 .choice input[type="radio"] { width: 20px; height: 20px; accent-color: var(--apple-orange); flex-shrink: 0; }
-.choice.selected { border-color: var(--apple-orange); background: #2a1c14; }
-.choice.correct { border-color: var(--leaf-green); background: #122b18; }
-.choice.wrong { border-color: var(--apple-red); background: #2b1412; }
+.choice.selected { border-color: var(--apple-orange); background: #fdf0e6; }
+.choice.correct { border-color: var(--leaf-green); background: #e6f4ea; }
+.choice.wrong { border-color: var(--apple-red); background: #fdecea; }
 
 /* منع النسخ أثناء الامتحان */
 .no-copy { user-select: none; -webkit-user-select: none; }
@@ -310,7 +310,7 @@ textarea { resize: vertical; }
 }
 .review-item .mark-ok { color: var(--leaf-green); font-weight: 700; }
 .review-item .mark-bad { color: var(--apple-red); font-weight: 700; }
-.review-item .mark-pending { color: #ffb74d; font-weight: 700; }
+.review-item .mark-pending { color: #b26a00; font-weight: 700; }
 
 .platform-link {
   display: inline-block;
@@ -329,3 +329,20 @@ code {
   direction: ltr;
   display: inline-block;
 }
+
+.essay-img-row{display:flex;align-items:center;gap:10px;margin-top:8px;flex-wrap:wrap}
+.calc-toggle{position:fixed;left:12px;bottom:90px;z-index:60;background:#1f6feb;color:#fff;border:none;border-radius:24px;padding:10px 16px;font-size:15px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.35)}
+.calc-panel{position:fixed;left:12px;bottom:140px;z-index:60;width:min(320px,86vw);background:#121826;border:1px solid #2b3a55;border-radius:16px;padding:12px;box-shadow:0 10px 30px rgba(0,0,0,.5)}
+.calc-display{background:#0b0f18;color:#7ee787;border-radius:10px;padding:12px;font-size:20px;min-height:28px;text-align:left;direction:ltr;word-break:break-all;margin-bottom:10px}
+.calc-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
+.calc-grid button{background:#1c2740;color:#e6edf3;border:1px solid #2b3a55;border-radius:10px;padding:11px 0;font-size:15px;cursor:pointer}
+.calc-grid button:active{background:#2b3a55}
+.calc-grid .calc-eq{background:#238636;color:#fff;grid-column:span 2}
+
+/* خلفية أوف وايت مع اللوجو في المنتصف */
+body::before{
+  content:"";position:fixed;inset:0;z-index:0;pointer-events:none;
+  background:url('logo-watermark.jpg') center 55% / min(72vw,540px) no-repeat;
+  opacity:.10;mix-blend-mode:multiply;
+}
+.topbar,.screen{position:relative;z-index:1}

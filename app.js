@@ -160,6 +160,9 @@ function bindEvents() {
 
   // الامتحان عند الطالب
   $("submitExamBtn").addEventListener("click", () => submitExam(false));
+  $("calcToggle").addEventListener("click", () => $("calcPanel").classList.toggle("hidden"));
+  document.querySelectorAll("[data-calc]").forEach(b =>
+    b.addEventListener("click", () => calcPress(b.dataset.calc)));
   $("backToExamsBtn").addEventListener("click", enterStudent);
 }
 
@@ -552,7 +555,8 @@ async function renderGradingQueue() {
         <div class="item-sub">الامتحان: ${esc(examTitle(p.attempt.examId))}</div>
         <div><strong>السؤال:</strong> ${esc(p.question.text)} (${p.question.marks} درجة)</div>
         ${p.question.imageUrl ? `<img class="question-img" src="${esc(p.question.imageUrl)}" alt="صورة السؤال">` : ""}
-        <div><strong>إجابة الطالب:</strong> ${esc(p.attempt.answers?.[p.question.id] || "(من غير إجابة)")}</div>
+        <div><strong>إجابة الطالب:</strong> ${esc(p.attempt.answers?.[p.question.id] || "(من غير إجابة نصية)")}</div>
+        ${p.attempt.answerImages?.[p.question.id] ? `<img class="question-img" src="${esc(p.attempt.answerImages[p.question.id])}" alt="صورة حل الطالب">` : ""}
         <div class="row" style="margin-top:8px">
           <input type="number" min="0" max="${p.question.marks}" step="0.25" id="grade-${i}" placeholder="الدرجة من ${p.question.marks}" style="max-width:160px">
           <button class="btn btn-green btn-small" data-grade="${i}" type="button">اعتماد الدرجة</button>
@@ -602,7 +606,7 @@ async function gradeEssay(attempt, question, val) {
 async function resetAttempt(attemptId) {
   if (!confirm("هتفتح المحاولة من جديد للطالب وهتتمسح درجته الحالية. متأكد؟")) return;
   await updateDoc(doc(db, "attempts", attemptId), {
-    status: "reset", answers: {}, essayGrades: {},
+    status: "reset", answers: {}, answerImages: {}, essayGrades: {},
     mcqScore: null, finalScore: null, resetAt: serverTimestamp()
   });
   await renderResults();
@@ -763,7 +767,9 @@ async function startExam(examId) {
   examRun = {
     examId, exam, questions,
     answers: {},
+    answerImages: {},
     violations: 0,
+    pickingImage: false,
     deadline: Date.now() + exam.durationMin * 60 * 1000,
     timerId: null,
     submitted: false
@@ -793,16 +799,12 @@ function blockCopy(e) { e.preventDefault(); }
 function onVisibilityChange() {
   if (!examRun || examRun.submitted) return;
   if (document.visibilityState === "hidden") {
-    examRun.violations++;
+    // استثناء وحيد: فتح الكاميرا/المعرض من خيار تصوير إجابة المقالي
+    if (examRun.pickingImage) return;
     const warn = $("violationsWarn");
-    if (examRun.violations >= 3) {
-      warn.textContent = "خرجت من شاشة الامتحان 3 مرات — بيتم تسليم الامتحان تلقائيًا دلوقتي.";
-      show(warn);
-      submitExam(true);
-    } else {
-      warn.textContent = `⚠️ تحذير: خرجت من شاشة الامتحان (${examRun.violations} من 3). الخروج التالت هيسلّم الامتحان تلقائيًا.`;
-      show(warn);
-    }
+    warn.textContent = "خرجت من شاشة الامتحان — بيتم تسليم الامتحان تلقائيًا دلوقتي منعًا للغش.";
+    show(warn);
+    submitExam(true);
   }
 }
 
@@ -831,7 +833,12 @@ function renderExamQuestions() {
             <input type="radio" name="ans-${q.id}" value="${j}">
             <span>${letters[j]}) ${esc(o)}</span>
           </label>`).join("")
-        : `<textarea data-essay="${q.id}" rows="4" placeholder="اكتب إجابتك هنا"></textarea>`}
+        : `<textarea data-essay="${q.id}" rows="4" placeholder="اكتب إجابتك هنا"></textarea>
+           <div class="essay-img-row">
+             <label class="btn btn-small">📷 ارفع صورة الحل 🍎<input type="file" accept="image/*" data-essay-img="${q.id}" hidden></label>
+             <span class="hint">أو اكتب الإجابة نص فوق</span>
+           </div>
+           <img class="question-img hidden" data-essay-preview="${q.id}" alt="صورة الحل">`}
     </div>`).join("");
 
   $("examQuestions").querySelectorAll('input[type="radio"]').forEach(r =>
@@ -842,6 +849,71 @@ function renderExamQuestions() {
     }));
   $("examQuestions").querySelectorAll("[data-essay]").forEach(t =>
     t.addEventListener("input", () => { examRun.answers[t.dataset.essay] = t.value; }));
+  $("examQuestions").querySelectorAll("[data-essay-img]").forEach(inp => {
+    inp.addEventListener("click", () => { examRun.pickingImage = true; });
+    inp.addEventListener("change", () => {
+      handleEssayImage(inp);
+      setTimeout(() => { if (examRun) examRun.pickingImage = false; }, 1500);
+    });
+  });
+  window.addEventListener("focus", () => {
+    setTimeout(() => { if (examRun) examRun.pickingImage = false; }, 1500);
+  });
+}
+
+function handleEssayImage(inp) {
+  const file = inp.files[0];
+  if (!file) return;
+  const qid = inp.dataset.essayImg;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const maxW = 1000;
+      const scale = Math.min(1, maxW / img.width);
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(img.width * scale);
+      canvas.height = Math.round(img.height * scale);
+      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL("image/jpeg", 0.7);
+      examRun.answerImages[qid] = dataUrl;
+      const prev = document.querySelector(`[data-essay-preview="${qid}"]`);
+      if (prev) { prev.src = dataUrl; show(prev); }
+    };
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+// ---------- الآلة الحاسبة العلمية ----------
+let calcExpr = "";
+function calcPress(tok) {
+  const disp = $("calcDisplay");
+  if (tok === "C") { calcExpr = ""; }
+  else if (tok === "⌫") { calcExpr = calcExpr.slice(0, -1); }
+  else if (tok === "=") {
+    try { calcExpr = String(calcEval(calcExpr)); }
+    catch { calcExpr = "خطأ"; }
+  } else {
+    if (calcExpr === "خطأ") calcExpr = "";
+    calcExpr += tok;
+  }
+  disp.textContent = calcExpr || "0";
+}
+function calcEval(expr) {
+  let e = expr.replace(/×/g, "*").replace(/÷/g, "/").replace(/−/g, "-")
+    .replace(/π/g, "Math.PI").replace(/\^/g, "**")
+    .replace(/√\(/g, "Math.sqrt(")
+    .replace(/sin\(/g, "Math.sin(Math.PI/180*(")
+    .replace(/cos\(/g, "Math.cos(Math.PI/180*(")
+    .replace(/tan\(/g, "Math.tan(Math.PI/180*(")
+    .replace(/log\(/g, "Math.log10(")
+    .replace(/ln\(/g, "Math.log(")
+    .replace(/e(?![a-zA-Z])/g, "Math.E");
+  if (!/^[0-9+\-*/().\sMathPIElogsqrtincostan]*$/.test(e)) throw new Error("bad");
+  const val = Function('"use strict"; return (' + e + ')')();
+  if (typeof val !== "number" || !isFinite(val)) throw new Error("bad");
+  return Math.round(val * 1e10) / 1e10;
 }
 
 function stopExamRun() {
@@ -869,9 +941,15 @@ async function submitExam(auto) {
   const totalMarks = questions.reduce((s, q) => s + q.marks, 0);
 
   try {
+    const answerImages = examRun.answerImages || {};
+    if (JSON.stringify(answerImages).length > 850000) {
+      examRun.submitted = false;
+      showError("صور الحل كبيرة أوي. صوّر من مسافة أقرب أو قلل عدد الصور وحاول تاني.");
+      return;
+    }
     const ref = await addDoc(collection(db, "attempts"), {
       examId, studentId: session.studentId,
-      answers, mcqScore,
+      answers, answerImages, mcqScore,
       essayGrades: {},
       finalScore: hasEssay ? mcqScore : mcqScore,
       status: hasEssay ? "submitted" : "graded",
@@ -930,7 +1008,8 @@ async function showResult(attemptId) {
     <div class="review-item">
       <div><strong>س${i + 1} (مقالي):</strong> ${esc(q.text)}</div>
       ${q.imageUrl ? `<img class="question-img" src="${esc(q.imageUrl)}" alt="صورة السؤال">` : ""}
-      <div>إجابتك: ${esc(ans || "(من غير إجابة)")}</div>
+      <div>إجابتك: ${esc(ans || "(من غير إجابة نصية)")}</div>
+      ${attempt.answerImages?.[q.id] ? `<img class="question-img" src="${esc(attempt.answerImages[q.id])}" alt="صورة حلك">` : ""}
       <div class="${grade === undefined ? "mark-pending" : "mark-ok"}">${grade === undefined ? "⏳ مستني تصحيح المستر" : `الدرجة: ${grade} من ${q.marks}`}</div>
     </div>`;
   }).join("");
