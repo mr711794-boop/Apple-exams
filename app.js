@@ -161,8 +161,8 @@ function bindEvents() {
   // الامتحان عند الطالب
   $("submitExamBtn").addEventListener("click", () => submitExam(false));
   $("calcToggle").addEventListener("click", () => $("calcPanel").classList.toggle("hidden"));
-  document.querySelectorAll("[data-calc]").forEach(b =>
-    b.addEventListener("click", () => calcPress(b.dataset.calc)));
+  document.querySelectorAll("[data-k]").forEach(b =>
+    b.addEventListener("click", () => calcKey(b.dataset.k, b)));
   $("calcModeCalc").addEventListener("click", () => {
     $("calcModeCalc").classList.add("on"); $("calcModeEq").classList.remove("on");
     show($("calcMain")); hide($("calcEq"));
@@ -895,21 +895,130 @@ function handleEssayImage(inp) {
 }
 
 // ---------- الآلة الحاسبة العلمية ----------
+// ---------- آلة حاسبة علمية بأسلوب كاسيو (CalcES) ----------
 let calcExpr = "";
 let calcAns = 0;
-function calcPress(tok) {
-  const disp = $("calcDisplay");
-  if (tok === "C") { calcExpr = ""; }
-  else if (tok === "⌫") { calcExpr = calcExpr.slice(0, -1); }
-  else if (tok === "=") {
+let calcShift = false, calcAlpha = false, calcHyp = false, calcSto = false;
+let calcDeg = true, calcFrac = false;
+const calcVars = { A: 0, B: 0, C: 0, D: 0, E: 0, F: 0, X: 0, Y: 0, M: 0 };
+const alphaMap = { "(-)": "A", "hyp": "C", "sin(": "D", "cos(": "E", "tan(": "F", ")": "X", "S⇔D": "Y", "M+": "M" };
+const shiftMap = {
+  "sin(": "asin(", "cos(": "acos(", "tan(": "atan(",
+  "log(": "10^(", "ln(": "e^(", "√(": "∛(", "^2": "^3",
+  "x⁻¹": "!", "×": "nPr", "÷": "nCr", "Ans": "%", "EXP": "×10^"
+};
+
+function calcShow() {
+  $("calcDisplay").textContent = calcExpr || "0";
+  $("calcIndShift").textContent = calcShift ? "S" : "";
+  $("calcIndAlpha").textContent = calcAlpha ? "A" : "";
+  $("calcIndMode").textContent = calcDeg ? "DEG" : "RAD";
+  document.querySelectorAll('[data-k="SHIFT"]').forEach(b => b.classList.toggle("on", calcShift));
+  document.querySelectorAll('[data-k="ALPHA"]').forEach(b => b.classList.toggle("on", calcAlpha));
+}
+
+function calcKey(k) {
+  if (calcExpr === "خطأ" && k !== "AC") calcExpr = "";
+  if (k === "SHIFT") { calcShift = !calcShift; calcAlpha = false; return calcShow(); }
+  if (k === "ALPHA") { calcAlpha = !calcAlpha; calcShift = false; return calcShow(); }
+  if (k === "MODE") { calcDeg = !calcDeg; return calcShow(); }
+  if (k === "AC") { calcExpr = ""; calcShift = calcAlpha = calcHyp = calcSto = false; return calcShow(); }
+  if (k === "DEL") { calcExpr = calcExpr.slice(0, -1); return calcShow(); }
+  if (k === "◀" || k === "▶") return calcShow();
+  if (k === "hyp") { calcHyp = true; return calcShow(); }
+  if (k === "STO") { calcSto = true; calcAlpha = true; return calcShow(); }
+  if (k === "RCL") { calcAlpha = true; return calcShow(); }
+  if (k === "M+") {
+    if (calcAlpha) { /* ALPHA+M+ = M */ }
+    else { calcVars.M += calcAns; return calcShow(); }
+  }
+  if (k === "S⇔D" && !calcAlpha) {
+    calcFrac = !calcFrac;
+    if (calcFrac && calcExpr && !isNaN(parseFloat(calcExpr))) calcExpr = toFraction(parseFloat(calcExpr));
+    else if (!calcFrac && calcExpr.includes("/")) { try { calcExpr = String(calcEval(calcExpr)); } catch {} }
+    return calcShow();
+  }
+  if (calcAlpha) {
+    const v = alphaMap[k];
+    calcAlpha = false;
+    if (v) {
+      if (calcSto) { calcVars[v] = calcAns; calcSto = false; }
+      else calcExpr += v;
+    }
+    return calcShow();
+  }
+  if (calcShift && shiftMap[k]) { k = shiftMap[k]; calcShift = false; }
+  if (calcHyp && ["sin(", "cos(", "tan(", "asin(", "acos(", "atan("].includes(k)) {
+    k = k.replace("sin(", "sinh(").replace("cos(", "cosh(").replace("tan(", "tanh(")
+         .replace("asin(", "asinh(").replace("acos(", "acosh(").replace("atan(", "atanh(");
+    calcHyp = false;
+  }
+  if (k === "=") {
     try { calcAns = calcEval(calcExpr); calcExpr = String(calcAns); }
     catch { calcExpr = "خطأ"; }
-  } else {
-    if (calcExpr === "خطأ") calcExpr = "";
-    calcExpr += tok;
+    return calcShow();
   }
-  disp.textContent = calcExpr || "0";
+  if (k === "EXP") k = "×10^";
+  if (k === "x⁻¹") k = "^(-1)";
+  calcExpr += k;
+  calcShow();
 }
+
+function toFraction(x) {
+  if (!isFinite(x)) return String(x);
+  const sign = x < 0 ? "-" : ""; x = Math.abs(x);
+  let n1 = 1, d1 = 0, n2 = 0, d2 = 1, b = x;
+  for (let i = 0; i < 20; i++) {
+    const a = Math.floor(b);
+    [n1, n2] = [a * n1 + n2, n1]; [d1, d2] = [a * d1 + d2, d1];
+    if (Math.abs(x - n1 / d1) < 1e-10 || d1 > 10000) break;
+    b = 1 / (b - a);
+  }
+  return d1 === 1 ? sign + n1 : sign + n1 + "/" + d1;
+}
+
+function fact(n) {
+  if (n < 0 || !Number.isInteger(n)) throw new Error("bad");
+  let r = 1; for (let i = 2; i <= n; i++) r *= i; return r;
+}
+function nPr(n, r) { return fact(n) / fact(n - r); }
+function nCr(n, r) { return fact(n) / (fact(r) * fact(n - r)); }
+
+function calcEval(expr) {
+  const D = calcDeg ? Math.PI / 180 : 1;
+  const helpers = {
+    sin: (x) => Math.sin(x * D), cos: (x) => Math.cos(x * D), tan: (x) => Math.tan(x * D),
+    asin: (x) => Math.asin(x) / D, acos: (x) => Math.acos(x) / D, atan: (x) => Math.atan(x) / D,
+    sinh: Math.sinh, cosh: Math.cosh, tanh: Math.tanh,
+    asinh: Math.asinh, acosh: Math.acosh, atanh: Math.atanh,
+    log: Math.log10, ln: Math.log, sqrt: Math.sqrt, cbrt: Math.cbrt, fact, nPr, nCr
+  };
+  let e = expr
+    .replace(/×/g, "*").replace(/÷/g, "/").replace(/−/g, "-")
+    .replace(/√\(/g, "sqrt(").replace(/∛\(/g, "cbrt(")
+    .replace(/π/g, "(Math.PI)")
+    .replace(/Ans/g, "(" + calcAns + ")")
+    .replace(/nPr/g, " nPr ").replace(/nCr/g, " nCr ");
+  // nPr/nCr كعوامل ثنائية: a nPr b -> nPr(a,b) تقريب بسيط للأرقام
+  e = e.replace(/(\d+(?:\.\d+)?)\s*nPr\s*(\d+(?:\.\d+)?)/g, "nPr($1,$2)")
+       .replace(/(\d+(?:\.\d+)?)\s*nCr\s*(\d+(?:\.\d+)?)/g, "nCr($1,$2)");
+  e = e.replace(/(\d+(?:\.\d+)?)!/g, "fact($1)")
+       .replace(/(\d+(?:\.\d+)?)%/g, "($1/100)")
+       .replace(/\^/g, "**")
+       .replace(/(?<![a-zA-Z])e(?![a-zA-Z])/g, "(Math.E)")
+       .replace(/(?<![a-zA-Z])[ABCDEFXYM](?![a-zA-Z(])/g, (v) => "(" + calcVars[v] + ")");
+  // ضرب ضمني
+  e = e.replace(/(\d|\))\s*(\()/g, "$1*$2")
+       .replace(/(\))\s*(\d)/g, "$1*$2")
+       .replace(/(\d)\s*(sin|cos|tan|asin|acos|atan|sinh|cosh|tanh|asinh|acosh|atanh|log|ln|sqrt|cbrt)/g, "$1*$2")
+       .replace(/(\d)\s*(Math\.PI|Math\.E)/g, "$1*$2");
+  if (!/^[0-9+\-*/().,\sMathPIElogsqrtcbrtfactnPrnCrsinhcoshtan]*$/.test(e)) throw new Error("bad");
+  const names = Object.keys(helpers);
+  const val = Function(...names, '"use strict"; return (' + e + ')')(...names.map(n => helpers[n]));
+  if (typeof val !== "number" || !isFinite(val)) throw new Error("bad");
+  return Math.round(val * 1e10) / 1e10;
+}
+
 function solveEquation() {
   const type = $("eqType").value;
   const a = parseFloat($("eqA").value), b = parseFloat($("eqB").value), c = parseFloat($("eqC").value);
@@ -928,26 +1037,6 @@ function solveEquation() {
   const x1 = (-b + Math.sqrt(D)) / (2 * a), x2 = (-b - Math.sqrt(D)) / (2 * a);
   out.textContent = D === 0 ? "x = " + fmt(x1) : `x₁ = ${fmt(x1)} ، x₂ = ${fmt(x2)}`;
 }
-function calcEval(expr) {
-  let e = expr.replace(/×/g, "*").replace(/÷/g, "/").replace(/−/g, "-")
-    .replace(/π/g, "Math.PI").replace(/\^/g, "**")
-    .replace(/√\(/g, "Math.sqrt(")
-    .replace(/asin\(/g, "(180/Math.PI*Math.asin(")
-    .replace(/acos\(/g, "(180/Math.PI*Math.acos(")
-    .replace(/atan\(/g, "(180/Math.PI*Math.atan(")
-    .replace(/sin\(/g, "Math.sin(Math.PI/180*(")
-    .replace(/cos\(/g, "Math.cos(Math.PI/180*(")
-    .replace(/tan\(/g, "Math.tan(Math.PI/180*(")
-    .replace(/log\(/g, "Math.log10(")
-    .replace(/ln\(/g, "Math.log(")
-    .replace(/e(?![a-zA-Z])/g, "Math.E");
-  e = e.replace(/Ans/g, "(" + calcAns + ")");
-  if (!/^[0-9+\-*/().\sMathPIElogsqrtincostan]*$/.test(e)) throw new Error("bad");
-  const val = Function('"use strict"; return (' + e + ')')();
-  if (typeof val !== "number" || !isFinite(val)) throw new Error("bad");
-  return Math.round(val * 1e10) / 1e10;
-}
-
 function stopExamRun() {
   if (examRun?.timerId) clearInterval(examRun.timerId);
   examRun = null;
@@ -1046,8 +1135,21 @@ async function showResult(attemptId) {
     </div>`;
   }).join("");
 
+  const scoreVal = attempt.finalScore ?? attempt.mcqScore ?? 0;
+  const pct = totalMarks ? (scoreVal / totalMarks) * 100 : 0;
+  const pctTxt = (Math.round(pct * 10) / 10).toString().replace(/\.0$/, "");
+  const comment = !isFinal ? "" :
+    pct >= 100 ? "ممتاز ، توب ، عظيم ، سندال ، جامد ، تنين ، تستاهل تاخد قلبي ❤️" :
+    pct >= 90 ? "ممتاز اللهم بارك" :
+    pct >= 80 ? "جيد جدا عندنا احسن من كدة بس شوية تركيز" :
+    pct >= 70 ? "جيد ، محتاج مراجعة و تركز شوية" :
+    pct >= 60 ? "مقبول ، اجتهد و ذاكر بإهتمام و ركز عن كدة" :
+    pct >= 50 ? "سيء 👎 جرب تذاكر ، جرب كدة تفتح كتاب وتذاكر" :
+    "سيء جدا ، كار التعليم ده مش كارك";
   $("resultBody").innerHTML = `
-    <div class="score-big">${attempt.finalScore ?? attempt.mcqScore ?? 0} / ${totalMarks}</div>
+    <div class="score-big">${scoreVal} / ${totalMarks}</div>
+    <div class="score-pct">${pctTxt}%</div>
+    ${comment ? `<p class="score-comment">${comment}</p>` : ""}
     <p class="hint">${isFinal ? "دي درجتك النهائية ✅" : "دي درجة الاختياري لحد دلوقتي — الدرجة النهائية هتظهر بعد تصحيح المقالي."}</p>
     <div class="review-list">${review}</div>`;
   showScreen("resultScreen");

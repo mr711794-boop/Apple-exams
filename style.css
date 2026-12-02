@@ -357,3 +357,18 @@ body::before{
 .calc-mode{display:flex;gap:6px;margin-bottom:8px}
 .calc-mode button{flex:1;background:#1c2740;color:#e6edf3;border:1px solid #2b3a55;border-radius:8px;padding:7px;cursor:pointer}
 .calc-mode button.on{background:#1f6feb;color:#fff}
+
+.score-pct{font-size:1.6rem;font-weight:700;color:var(--apple-orange);text-align:center}
+.score-comment{font-size:1.15rem;font-weight:700;text-align:center;margin:6px 0}
+.calc-panel{background:#1a1d24;border:1px solid #333;border-radius:18px;padding:10px}
+.calc-display{background:#cfe3d8;color:#12211a;font-family:monospace;font-size:22px;border-radius:8px;padding:10px;min-height:34px;text-align:left;direction:ltr}
+.calc-ind{font-size:11px;color:#4a6b5a;text-align:left;direction:ltr}
+.calc-grid6{display:grid;grid-template-columns:repeat(6,1fr);gap:5px;margin-top:8px}
+.calc-grid6 button{background:#2e333d;color:#f2f5f9;border:1px solid #454c59;border-radius:8px;padding:9px 0;font-size:13px;cursor:pointer}
+.calc-grid6 button:active{background:#454c59}
+.calc-grid6 .k-num{background:#3d4452;font-size:16px;font-weight:700}
+.calc-grid6 .k-shift{background:#e8c33a;color:#1a1d24;font-weight:700}
+.calc-grid6 .k-alpha{background:#7a5fd0;color:#fff;font-weight:700}
+.calc-grid6 .k-ac{background:#e07b39;color:#fff;font-weight:700}
+.calc-grid6 .k-eq{background:#3fae4a;color:#fff;font-weight:700}
+.calc-grid6 button.on{outline:2px solid #fff}
