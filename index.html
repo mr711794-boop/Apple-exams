@@ -144,10 +144,21 @@
       <div id="examEditor" class="card hidden">
         <h3 id="examEditorTitle">أسئلة الامتحان</h3>
         <p id="examEditorStatus" class="hint"></p>
+        <div class="sub-card">
+          <h4>تعديل بيانات الامتحان</h4>
+          <div class="grid-2">
+            <label class="field"><span>🍎 العنوان</span><input id="editExamTitle" type="text"></label>
+            <label class="field"><span>🍎 الصف الدراسي</span><select id="editExamClass"></select></label>
+            <label class="field"><span>🍎 المدة (بالدقائق)</span><input id="editExamDuration" type="number" min="1"></label>
+            <label class="field"><span>🍎 موعد البدء (اختياري)</span><input id="editExamStartAt" type="datetime-local"></label>
+          </div>
+          <button id="saveExamEditBtn" class="btn btn-primary" type="button">حفظ التعديل</button>
+          <p id="editExamError" class="error-text hidden"></p>
+        </div>
         <div id="questionsList" class="list"></div>
 
         <div id="questionForm" class="sub-card">
-          <h4>إضافة سؤال</h4>
+          <h4 id="questionFormTitle">إضافة سؤال</h4>
           <div class="grid-2">
             <label class="field"><span>🍎 نوع السؤال</span>
               <select id="qType">
@@ -171,6 +182,7 @@
           </div>
 
           <button id="addQuestionBtn" class="btn btn-primary" type="button">إضافة السؤال</button>
+          <button id="cancelEditQBtn" class="btn btn-ghost hidden" type="button">إلغاء التعديل</button>
           <p id="addQuestionError" class="error-text hidden"></p>
         </div>
 
@@ -267,7 +279,7 @@
         <div class="calc-ind"><span id="calcIndShift"></span> <span id="calcIndAlpha"></span> <span id="calcIndMode">DEG</span></div>
         <div id="calcDisplay" class="calc-display">0</div>
         <div class="calc-grid6">
-          <button type="button" data-k="SHIFT" class="k-shift">SHIFT</button><button type="button" data-k="ALPHA" class="k-alpha">ALPHA</button><button type="button" data-k="MODE">MODE</button><button type="button" data-k="◀">◀</button><button type="button" data-k="▶">▶</button><button type="button" data-k="AC" class="k-ac">AC</button>
+          <button type="button" data-k="SHIFT" class="k-shift">SHIFT</button><button type="button" data-k="ALPHA" class="k-alpha">ALPHA</button><button type="button" data-k="MODE">MODE</button><button type="button" data-k="◀">◀</button><button type="button" data-k="CALC">CALC</button><button type="button" data-k="AC" class="k-ac">AC</button>
           <button type="button" data-k="x⁻¹">x⁻¹</button><button type="button" data-k="log(">log</button><button type="button" data-k="ln(">ln</button><button type="button" data-k="√(">√</button><button type="button" data-k="^2">x²</button><button type="button" data-k="^">x^y</button>
           <button type="button" data-k="(-)">(−)</button><button type="button" data-k="hyp">hyp</button><button type="button" data-k="sin(">sin</button><button type="button" data-k="cos(">cos</button><button type="button" data-k="tan(">tan</button><button type="button" data-k="÷">÷</button>
           <button type="button" data-k="RCL">RCL</button><button type="button" data-k="STO">STO</button><button type="button" data-k="(">(</button><button type="button" data-k=")">)</button><button type="button" data-k="S⇔D">S⇔D</button><button type="button" data-k="M+">M+</button>
@@ -282,6 +294,7 @@
           <select id="eqType">
             <option value="quad">تربيعية: ax²+bx+c=0</option>
             <option value="lin">خطية: ax+b=0</option>
+            <option value="sys3">٣ مجاهيل (كيروشوف): ٣ معادلات</option>
           </select>
         </div>
         <div class="row">
@@ -289,6 +302,12 @@
           <input type="number" id="eqB" placeholder="b" step="any">
           <input type="number" id="eqC" placeholder="c" step="any">
           <button type="button" id="eqSolve">حل</button>
+        </div>
+        <div id="eqSys3" class="hidden">
+          <p class="hint">اكتب معاملات كل معادلة: ax + by + cz = d</p>
+          <div class="row"><input type="number" id="s11" placeholder="a1" step="any"><input type="number" id="s12" placeholder="b1" step="any"><input type="number" id="s13" placeholder="c1" step="any"><input type="number" id="s14" placeholder="d1" step="any"></div>
+          <div class="row"><input type="number" id="s21" placeholder="a2" step="any"><input type="number" id="s22" placeholder="b2" step="any"><input type="number" id="s23" placeholder="c2" step="any"><input type="number" id="s24" placeholder="d2" step="any"></div>
+          <div class="row"><input type="number" id="s31" placeholder="a3" step="any"><input type="number" id="s32" placeholder="b3" step="any"><input type="number" id="s33" placeholder="c3" step="any"><input type="number" id="s34" placeholder="d3" step="any"></div>
         </div>
         <div id="eqResult"></div>
       </div>

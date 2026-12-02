@@ -372,3 +372,15 @@ body::before{
 .calc-grid6 .k-ac{background:#e07b39;color:#fff;font-weight:700}
 .calc-grid6 .k-eq{background:#3fae4a;color:#fff;font-weight:700}
 .calc-grid6 button.on{outline:2px solid #fff}
+
+/* ألوان الآلة الحاسبة — ستايل كاسيو */
+.calc-panel{background:linear-gradient(180deg,#3a3f47,#24272e);border:1px solid #555c66;box-shadow:0 10px 30px rgba(0,0,0,.45)}
+.calc-display{background:#dcebe2;color:#16241c;border:2px solid #111}
+.calc-grid6 button{background:#4b515c;color:#fff;border:1px solid #2b2e35;box-shadow:0 2px 0 #17191d}
+.calc-grid6 button:active{background:#5d646f}
+.calc-grid6 .k-num{background:#31363f;font-size:17px}
+.calc-grid6 .k-shift{background:#f2c94c;color:#1a1d24}
+.calc-grid6 .k-alpha{background:#8e6fd8;color:#fff}
+.calc-grid6 .k-ac{background:#e07b39;color:#fff}
+.calc-grid6 .k-eq{background:#3fae4a;color:#fff}
+.regrade-panel{background:var(--bg-soft);border:1px solid var(--card-border);border-radius:10px;padding:10px;margin-top:8px}

@@ -172,6 +172,13 @@ function bindEvents() {
     hide($("calcMain")); show($("calcEq"));
   });
   $("eqSolve").addEventListener("click", solveEquation);
+  $("eqType").addEventListener("change", () => {
+    const sys = $("eqType").value === "sys3";
+    $("eqSys3").classList.toggle("hidden", !sys);
+    ["eqA","eqB","eqC"].forEach(id => $(id).classList.toggle("hidden", sys));
+  });
+  $("saveExamEditBtn").addEventListener("click", saveExamEdit);
+  $("cancelEditQBtn").addEventListener("click", cancelEditQuestion);
   $("backToExamsBtn").addEventListener("click", enterStudent);
 }
 
@@ -410,13 +417,38 @@ async function openExamEditor(examId) {
   const exam = snap.data();
   $("examEditorTitle").textContent = "أسئلة: " + exam.title;
   $("examEditorStatus").textContent = exam.status === "published"
-    ? "الامتحان منشور — الأسئلة للعرض فقط ومش بتتعدل."
+    ? "الامتحان منشور — تقدر تعدّل بياناته وأسئلته ودرجاتها."
     : "الامتحان مسودة — ضيف الأسئلة وبعدين انشره.";
-  $("questionForm").style.display = exam.status === "published" ? "none" : "";
+  $("questionForm").style.display = "";
   $("publishExamBtn").style.display = exam.status === "published" ? "none" : "";
+  const classes = await getClasses();
+  $("editExamClass").innerHTML = classes.map(c =>
+    `<option value="${c.id}"${c.id === exam.classId ? " selected" : ""}>${esc(c.name)}</option>`).join("");
+  $("editExamTitle").value = exam.title;
+  $("editExamDuration").value = exam.durationMin;
+  $("editExamStartAt").value = exam.startAt?.toDate
+    ? new Date(exam.startAt.toDate().getTime() - exam.startAt.toDate().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
+  cancelEditQuestion();
   show($("examEditor"));
   await renderQuestions();
   $("examEditor").scrollIntoView({ behavior: "smooth" });
+}
+
+async function saveExamEdit() {
+  const err = $("editExamError"); hide(err);
+  if (!currentExamId) return;
+  const title = $("editExamTitle").value.trim();
+  const classId = $("editExamClass").value;
+  const durationMin = parseInt($("editExamDuration").value, 10);
+  const startVal = $("editExamStartAt").value;
+  if (!title || !classId || !durationMin || durationMin < 1) {
+    err.textContent = "املأ العنوان والصف والمدة."; show(err); return;
+  }
+  await updateDoc(doc(db, "exams", currentExamId), {
+    title, classId, durationMin, startAt: startVal ? new Date(startVal) : null
+  });
+  await renderExams();
+  await openExamEditor(currentExamId);
 }
 
 async function getQuestions(examId) {
@@ -440,12 +472,21 @@ async function renderQuestions() {
         ${q.type === "mcq" ? `<div class="item-sub">${q.options.map((o, j) =>
           `${letters[j]}) ${esc(o)}${j === q.correctIndex ? " ✅" : ""}`).join(" &nbsp; ")}</div>` : ""}
       </div>
-      ${isDraft ? `<div class="item-actions"><button class="btn btn-danger btn-small" data-del-q="${q.id}" type="button">حذف</button></div>` : ""}
+      <div class="item-actions">
+        <button class="btn btn-primary btn-small" data-edit-q="${q.id}" type="button">تعديل</button>
+        <button class="btn btn-danger btn-small" data-del-q="${q.id}" type="button">حذف</button>
+      </div>
     </div>`).join("");
   $("questionsList").querySelectorAll("[data-del-q]").forEach(b =>
     b.addEventListener("click", async () => {
+      if (!confirm("حذف السؤال ده؟")) return;
       await deleteDoc(doc(db, "questions", b.dataset.delQ));
       await renderQuestions();
+    }));
+  $("questionsList").querySelectorAll("[data-edit-q]").forEach(b =>
+    b.addEventListener("click", () => {
+      const q = questions.find(x => x.id === b.dataset.editQ);
+      if (q) editQuestion(q);
     }));
 }
 
@@ -476,6 +517,36 @@ function previewQuestionImage() {
   reader.readAsDataURL(file);
 }
 
+let editingQuestionId = null;
+function editQuestion(q) {
+  editingQuestionId = q.id;
+  $("questionFormTitle").textContent = "تعديل سؤال";
+  $("addQuestionBtn").textContent = "حفظ التعديل";
+  show($("cancelEditQBtn"));
+  $("qType").value = q.type;
+  $("qText").value = q.text || "";
+  $("qMarks").value = q.marks;
+  $("qImageUrl").value = (q.imageUrl && !q.imageUrl.startsWith("data:")) ? q.imageUrl : "";
+  pendingImageData = (q.imageUrl && q.imageUrl.startsWith("data:")) ? q.imageUrl : "";
+  if (pendingImageData) { $("qImagePreview").src = pendingImageData; show($("qImagePreview")); }
+  else hide($("qImagePreview"));
+  if (q.type === "mcq") {
+    [0, 1, 2, 3].forEach(i => { $("qOpt" + i).value = q.options?.[i] || ""; });
+    document.querySelector(`input[name="qCorrect"][value="${q.correctIndex ?? 0}"]`).checked = true;
+  }
+  $("mcqOptions").style.display = q.type === "mcq" ? "" : "none";
+  $("questionForm").scrollIntoView({ behavior: "smooth" });
+}
+function cancelEditQuestion() {
+  editingQuestionId = null;
+  $("questionFormTitle").textContent = "إضافة سؤال";
+  $("addQuestionBtn").textContent = "إضافة السؤال";
+  hide($("cancelEditQBtn"));
+  $("qText").value = ""; $("qImageUrl").value = ""; $("qImageFile").value = "";
+  pendingImageData = ""; hide($("qImagePreview"));
+  [0, 1, 2, 3].forEach(i => { $("qOpt" + i).value = ""; });
+}
+
 async function addQuestion() {
   const err = $("addQuestionError"); hide(err);
   if (!currentExamId) return;
@@ -495,13 +566,18 @@ async function addQuestion() {
     data.options = options;
     data.correctIndex = parseInt(document.querySelector('input[name="qCorrect"]:checked').value, 10);
   }
-  const existing = await getQuestions(currentExamId);
-  data.order = existing.length;
-
-  await addDoc(collection(db, "questions"), data);
-  $("qText").value = ""; $("qImageUrl").value = ""; $("qImageFile").value = "";
-  pendingImageData = ""; hide($("qImagePreview"));
-  [0, 1, 2, 3].forEach(i => { $("qOpt" + i).value = ""; });
+  if (editingQuestionId) {
+    delete data.createdAt;
+    await updateDoc(doc(db, "questions", editingQuestionId), data);
+    cancelEditQuestion();
+  } else {
+    const existing = await getQuestions(currentExamId);
+    data.order = existing.length;
+    await addDoc(collection(db, "questions"), data);
+    $("qText").value = ""; $("qImageUrl").value = ""; $("qImageFile").value = "";
+    pendingImageData = ""; hide($("qImagePreview"));
+    [0, 1, 2, 3].forEach(i => { $("qOpt" + i).value = ""; });
+  }
   await renderQuestions();
 }
 
@@ -644,10 +720,48 @@ async function renderResults() {
         <span class="status-chip ${a.status === "graded" ? "status-done" : "status-pending"}">${a.status === "graded" ? "درجة نهائية" : "مستني تصحيح المقالي"}</span>
         <div class="item-sub">الاختياري: ${a.mcqScore ?? 0} — المجموع: ${a.finalScore ?? a.mcqScore ?? 0} من ${totalMarks} — سلّم: ${fmtDate(a.submittedAt)}</div>
       </div>
-      <div class="item-actions"><button class="btn btn-small" data-reset="${a.id}" type="button">إعادة المحاولة 🍎</button></div>
+      <div class="item-actions">
+        <button class="btn btn-primary btn-small" data-regrade="${a.id}" type="button">تعديل التصحيح</button>
+        <button class="btn btn-small" data-reset="${a.id}" type="button">إعادة المحاولة 🍎</button>
+      </div>
+      <div id="regrade-${a.id}"></div>
     </div>`).join("");
   list.querySelectorAll("[data-reset]").forEach(b =>
     b.addEventListener("click", () => resetAttempt(b.dataset.reset)));
+  list.querySelectorAll("[data-regrade]").forEach(b =>
+    b.addEventListener("click", () => {
+      const a = attempts.find(x => x.id === b.dataset.regrade);
+      if (a) openRegrade(a, questions);
+    }));
+}
+
+function openRegrade(attempt, questions) {
+  const box = $("regrade-" + attempt.id);
+  const essays = questions.filter(q => q.type === "essay");
+  if (!essays.length) { box.innerHTML = `<p class="hint">الامتحان ده مفيهوش أسئلة مقالية.</p>`; return; }
+  box.innerHTML = `<div class="regrade-panel">
+    ${essays.map(q => `
+      <label class="field"><span>درجة: ${esc(q.text || "سؤال مقالي")} (من ${q.marks})</span>
+      <input type="number" min="0" max="${q.marks}" step="0.25" id="rg-${attempt.id}-${q.id}" value="${attempt.essayGrades?.[q.id] ?? ""}"></label>`).join("")}
+    <button class="btn btn-primary btn-small" id="rg-save-${attempt.id}" type="button">حفظ التصحيح</button>
+    <p class="error-text hidden" id="rg-err-${attempt.id}"></p>
+  </div>`;
+  $("rg-save-" + attempt.id).addEventListener("click", async () => {
+    const essayGrades = { ...(attempt.essayGrades || {}) };
+    for (const q of essays) {
+      const v = parseFloat($("rg-" + attempt.id + "-" + q.id).value);
+      if (isNaN(v) || v < 0 || v > q.marks) {
+        const e = $("rg-err-" + attempt.id);
+        e.textContent = "اكتب درجة صحيحة لكل سؤال مقالي (من 0 لدرجة السؤال)."; show(e); return;
+      }
+      essayGrades[q.id] = v;
+    }
+    const essayScore = essays.reduce((sum, q) => sum + (essayGrades[q.id] || 0), 0);
+    await updateDoc(doc(db, "attempts", attempt.id), {
+      essayGrades, finalScore: (attempt.mcqScore || 0) + essayScore, status: "graded"
+    });
+    await renderResults();
+  });
 }
 
 // ---------- إشعارات المدرس ----------
@@ -953,7 +1067,7 @@ function calcKey(k) {
          .replace("asin(", "asinh(").replace("acos(", "acosh(").replace("atan(", "atanh(");
     calcHyp = false;
   }
-  if (k === "=") {
+  if (k === "=" || k === "CALC") {
     try { calcAns = calcEval(calcExpr); calcExpr = String(calcAns); }
     catch { calcExpr = "خطأ"; }
     return calcShow();
@@ -1028,6 +1142,33 @@ function solveEquation() {
     if (isNaN(a) || isNaN(b)) { out.textContent = "اكتب a و b"; return; }
     if (a === 0) { out.textContent = b === 0 ? "حلول لا نهائية" : "لا يوجد حل"; return; }
     out.textContent = "x = " + fmt(-b / a);
+    return;
+  }
+  if (type === "sys3") {
+    const m = [];
+    for (let r = 1; r <= 3; r++) {
+      const row = [1, 2, 3, 4].map(cc => parseFloat($("s" + r + cc).value));
+      if (row.some(isNaN)) { out.textContent = "اكتب معاملات المعادلات الثلاثة كاملة"; return; }
+      m.push(row);
+    }
+    // حذف جاوس
+    for (let col = 0; col < 3; col++) {
+      let piv = col;
+      for (let r = col + 1; r < 3; r++) if (Math.abs(m[r][col]) > Math.abs(m[piv][col])) piv = r;
+      if (Math.abs(m[piv][col]) < 1e-12) { out.textContent = "لا يوجد حل وحيد (النظام غير قابل للحل)"; return; }
+      [m[col], m[piv]] = [m[piv], m[col]];
+      for (let r = col + 1; r < 3; r++) {
+        const f = m[r][col] / m[col][col];
+        for (let cc = col; cc < 4; cc++) m[r][cc] -= f * m[col][cc];
+      }
+    }
+    const sol = [0, 0, 0];
+    for (let r = 2; r >= 0; r--) {
+      let sum = m[r][3];
+      for (let cc = r + 1; cc < 3; cc++) sum -= m[r][cc] * sol[cc];
+      sol[r] = sum / m[r][r];
+    }
+    out.textContent = `x = ${fmt(sol[0])} ، y = ${fmt(sol[1])} ، z = ${fmt(sol[2])}`;
     return;
   }
   if (isNaN(a) || isNaN(b) || isNaN(c)) { out.textContent = "اكتب a و b و c"; return; }
