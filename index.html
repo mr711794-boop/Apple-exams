@@ -259,16 +259,38 @@
     <div id="examQuestions" class="exam-questions"></div>
     <button id="calcToggle" class="calc-toggle" type="button">🧮 آلة حاسبة</button>
     <div id="calcPanel" class="calc-panel hidden">
-      <div id="calcDisplay" class="calc-display">0</div>
-      <div class="calc-grid">
-        <button type="button" data-calc="C">C</button><button type="button" data-calc="⌫">⌫</button><button type="button" data-calc="("> ( </button><button type="button" data-calc=")"> ) </button><button type="button" data-calc="÷">÷</button>
-        <button type="button" data-calc="sin(">sin</button><button type="button" data-calc="cos(">cos</button><button type="button" data-calc="tan(">tan</button><button type="button" data-calc="^">x^y</button><button type="button" data-calc="×">×</button>
-        <button type="button" data-calc="7">7</button><button type="button" data-calc="8">8</button><button type="button" data-calc="9">9</button><button type="button" data-calc="√(">√</button><button type="button" data-calc="−">−</button>
-        <button type="button" data-calc="4">4</button><button type="button" data-calc="5">5</button><button type="button" data-calc="6">6</button><button type="button" data-calc="log(">log</button><button type="button" data-calc="+">+</button>
-        <button type="button" data-calc="1">1</button><button type="button" data-calc="2">2</button><button type="button" data-calc="3">3</button><button type="button" data-calc="ln(">ln</button><button type="button" data-calc="π">π</button>
-        <button type="button" data-calc="0">0</button><button type="button" data-calc=".">.</button><button type="button" data-calc="e">e</button><button type="button" data-calc="=" class="calc-eq">=</button>
+      <div class="calc-mode">
+        <button type="button" id="calcModeCalc" class="on">حاسبة</button>
+        <button type="button" id="calcModeEq">حل معادلات</button>
       </div>
-      <p class="hint">الزوايا بالدرجات °</p>
+      <div id="calcMain">
+        <div id="calcDisplay" class="calc-display">0</div>
+        <div class="calc-grid">
+          <button type="button" data-calc="C">AC</button><button type="button" data-calc="⌫">⌫</button><button type="button" data-calc="("> ( </button><button type="button" data-calc=")"> ) </button><button type="button" data-calc="÷">÷</button>
+          <button type="button" data-calc="sin(">Sin</button><button type="button" data-calc="cos(">Cos</button><button type="button" data-calc="tan(">Tan</button><button type="button" data-calc="^">x^y</button><button type="button" data-calc="×">×</button>
+          <button type="button" data-calc="asin(">Sin⁻¹</button><button type="button" data-calc="acos(">Cos⁻¹</button><button type="button" data-calc="atan(">Tan⁻¹</button><button type="button" data-calc="^2">x²</button><button type="button" data-calc="−">−</button>
+          <button type="button" data-calc="7">7</button><button type="button" data-calc="8">8</button><button type="button" data-calc="9">9</button><button type="button" data-calc="√(">√</button><button type="button" data-calc="+">+</button>
+          <button type="button" data-calc="4">4</button><button type="button" data-calc="5">5</button><button type="button" data-calc="6">6</button><button type="button" data-calc="log(">Log</button><button type="button" data-calc="ln(">Ln</button>
+          <button type="button" data-calc="1">1</button><button type="button" data-calc="2">2</button><button type="button" data-calc="3">3</button><button type="button" data-calc="π">π</button><button type="button" data-calc="e">e</button>
+          <button type="button" data-calc="0">0</button><button type="button" data-calc=".">.</button><button type="button" data-calc="×10^">Exp</button><button type="button" data-calc="Ans">Ans</button><button type="button" data-calc="=" class="calc-eq">=</button>
+        </div>
+        <p class="hint">الزوايا بالدرجات °</p>
+      </div>
+      <div id="calcEq" class="calc-solve hidden">
+        <div class="row">
+          <select id="eqType">
+            <option value="quad">تربيعية: ax²+bx+c=0</option>
+            <option value="lin">خطية: ax+b=0</option>
+          </select>
+        </div>
+        <div class="row">
+          <input type="number" id="eqA" placeholder="a" step="any">
+          <input type="number" id="eqB" placeholder="b" step="any">
+          <input type="number" id="eqC" placeholder="c" step="any">
+          <button type="button" id="eqSolve">حل</button>
+        </div>
+        <div id="eqResult"></div>
+      </div>
     </div>
     <button id="submitExamBtn" class="btn btn-green btn-block btn-big" type="button">تسليم الامتحان</button>
   </section>

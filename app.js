@@ -163,6 +163,15 @@ function bindEvents() {
   $("calcToggle").addEventListener("click", () => $("calcPanel").classList.toggle("hidden"));
   document.querySelectorAll("[data-calc]").forEach(b =>
     b.addEventListener("click", () => calcPress(b.dataset.calc)));
+  $("calcModeCalc").addEventListener("click", () => {
+    $("calcModeCalc").classList.add("on"); $("calcModeEq").classList.remove("on");
+    show($("calcMain")); hide($("calcEq"));
+  });
+  $("calcModeEq").addEventListener("click", () => {
+    $("calcModeEq").classList.add("on"); $("calcModeCalc").classList.remove("on");
+    hide($("calcMain")); show($("calcEq"));
+  });
+  $("eqSolve").addEventListener("click", solveEquation);
   $("backToExamsBtn").addEventListener("click", enterStudent);
 }
 
@@ -887,12 +896,13 @@ function handleEssayImage(inp) {
 
 // ---------- الآلة الحاسبة العلمية ----------
 let calcExpr = "";
+let calcAns = 0;
 function calcPress(tok) {
   const disp = $("calcDisplay");
   if (tok === "C") { calcExpr = ""; }
   else if (tok === "⌫") { calcExpr = calcExpr.slice(0, -1); }
   else if (tok === "=") {
-    try { calcExpr = String(calcEval(calcExpr)); }
+    try { calcAns = calcEval(calcExpr); calcExpr = String(calcAns); }
     catch { calcExpr = "خطأ"; }
   } else {
     if (calcExpr === "خطأ") calcExpr = "";
@@ -900,16 +910,38 @@ function calcPress(tok) {
   }
   disp.textContent = calcExpr || "0";
 }
+function solveEquation() {
+  const type = $("eqType").value;
+  const a = parseFloat($("eqA").value), b = parseFloat($("eqB").value), c = parseFloat($("eqC").value);
+  const out = $("eqResult");
+  const fmt = (n) => Math.round(n * 1e10) / 1e10;
+  if (type === "lin") {
+    if (isNaN(a) || isNaN(b)) { out.textContent = "اكتب a و b"; return; }
+    if (a === 0) { out.textContent = b === 0 ? "حلول لا نهائية" : "لا يوجد حل"; return; }
+    out.textContent = "x = " + fmt(-b / a);
+    return;
+  }
+  if (isNaN(a) || isNaN(b) || isNaN(c)) { out.textContent = "اكتب a و b و c"; return; }
+  if (a === 0) { out.textContent = b === 0 ? "لا يوجد حل" : "x = " + fmt(-c / b); return; }
+  const D = b * b - 4 * a * c;
+  if (D < 0) { out.textContent = "لا توجد حلول حقيقية (المميز سالب)"; return; }
+  const x1 = (-b + Math.sqrt(D)) / (2 * a), x2 = (-b - Math.sqrt(D)) / (2 * a);
+  out.textContent = D === 0 ? "x = " + fmt(x1) : `x₁ = ${fmt(x1)} ، x₂ = ${fmt(x2)}`;
+}
 function calcEval(expr) {
   let e = expr.replace(/×/g, "*").replace(/÷/g, "/").replace(/−/g, "-")
     .replace(/π/g, "Math.PI").replace(/\^/g, "**")
     .replace(/√\(/g, "Math.sqrt(")
+    .replace(/asin\(/g, "(180/Math.PI*Math.asin(")
+    .replace(/acos\(/g, "(180/Math.PI*Math.acos(")
+    .replace(/atan\(/g, "(180/Math.PI*Math.atan(")
     .replace(/sin\(/g, "Math.sin(Math.PI/180*(")
     .replace(/cos\(/g, "Math.cos(Math.PI/180*(")
     .replace(/tan\(/g, "Math.tan(Math.PI/180*(")
     .replace(/log\(/g, "Math.log10(")
     .replace(/ln\(/g, "Math.log(")
     .replace(/e(?![a-zA-Z])/g, "Math.E");
+  e = e.replace(/Ans/g, "(" + calcAns + ")");
   if (!/^[0-9+\-*/().\sMathPIElogsqrtincostan]*$/.test(e)) throw new Error("bad");
   const val = Function('"use strict"; return (' + e + ')')();
   if (typeof val !== "number" || !isFinite(val)) throw new Error("bad");

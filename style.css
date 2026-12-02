@@ -1,8 +1,8 @@
 /* امتحانات التفاحة — ألوان مستوحاة من شعار MR التفاحة */
 :root {
-  --bg: #f7f3ea;
-  --bg-soft: #fffdf7;
-  --card: #ffffff;
+  --bg: #ede0c8;
+  --bg-soft: #fdf6e7;
+  --card: #fffaf0;
   --card-border: #e3d9c6;
   --text: #23202a;
   --muted: #6b6f7a;
@@ -32,7 +32,7 @@ html, body {
 
 /* ---------- الشريط العلوي ---------- */
 .topbar {
-  background: linear-gradient(90deg, #fffdf7, #f3ecdd);
+  background: linear-gradient(90deg, #fdf6e7, #efe3cb);
   border-bottom: 2px solid var(--apple-red);
   position: sticky;
   top: 0;
@@ -343,6 +343,17 @@ code {
 body::before{
   content:"";position:fixed;inset:0;z-index:0;pointer-events:none;
   background:url('logo-watermark.jpg') center 55% / min(72vw,540px) no-repeat;
-  opacity:.10;mix-blend-mode:multiply;
+  opacity:.17;mix-blend-mode:multiply;
 }
 .topbar,.screen{position:relative;z-index:1}
+
+.calc-panel{width:min(340px,88vw)}
+.calc-grid{grid-template-columns:repeat(5,1fr)}
+.calc-solve{margin-top:10px;border-top:1px solid #2b3a55;padding-top:10px}
+.calc-solve .row{display:flex;gap:6px;align-items:center;margin-bottom:6px}
+.calc-solve input,.calc-solve select{flex:1;min-width:0;background:#0b0f18;color:#e6edf3;border:1px solid #2b3a55;border-radius:8px;padding:8px}
+.calc-solve button{background:#238636;color:#fff;border:none;border-radius:8px;padding:8px 14px;cursor:pointer}
+#eqResult{color:#7ee787;font-size:15px;margin-top:4px}
+.calc-mode{display:flex;gap:6px;margin-bottom:8px}
+.calc-mode button{flex:1;background:#1c2740;color:#e6edf3;border:1px solid #2b3a55;border-radius:8px;padding:7px;cursor:pointer}
+.calc-mode button.on{background:#1f6feb;color:#fff}
