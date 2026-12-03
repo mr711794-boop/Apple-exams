@@ -212,6 +212,7 @@ function bindEvents() {
   // الصفوف والطلبة
   $("addClassBtn").addEventListener("click", addClass);
   $("addStudentBtn").addEventListener("click", addStudent);
+  $("cancelEditStudentBtn").addEventListener("click", cancelEditStudent);
   $("bulkImportBtn").addEventListener("click", bulkImportStudents);
   $("bulkImportCopyBtn").addEventListener("click", () => {
     $("bulkImportResult").select();
@@ -385,6 +386,9 @@ async function renderClasses() {
 }
 
 // ---------- الطلبة ----------
+let editingStudentId = null;
+let editingStudentOldCode = "";
+
 async function addStudent() {
   const err = $("addStudentError"); hide(err);
   const name = $("newStudentName").value.trim();
@@ -394,6 +398,24 @@ async function addStudent() {
   if (!name || !code || !classId) {
     err.textContent = "املأ اسم الطالب والكود والصف."; show(err); return;
   }
+
+  if (editingStudentId) {
+    // تعديل طالب موجود: الكود لو اتغير ننقل فهرس الدخول
+    if (code !== editingStudentOldCode) {
+      const dupIdx = await getDoc(doc(db, "loginIndex", code));
+      const dup = await getDocs(query(collection(db, "students"), where("code", "==", code)));
+      if (dupIdx.exists() || !dup.empty) { err.textContent = "الكود ده مستخدم لطالب تاني. اختار كود مختلف."; show(err); return; }
+    }
+    await updateDoc(doc(db, "students", editingStudentId), { name, code, classId, parentPhone });
+    if (code !== editingStudentOldCode && editingStudentOldCode) {
+      await deleteDoc(doc(db, "loginIndex", editingStudentOldCode));
+    }
+    await setDoc(doc(db, "loginIndex", code), { studentId: editingStudentId, name, classId, createdAt: serverTimestamp() });
+    cancelEditStudent();
+    await renderStudents();
+    return;
+  }
+
   // التأكد إن الكود مش مكرر
   const dupIdx = await getDoc(doc(db, "loginIndex", code));
   const dup = await getDocs(query(collection(db, "students"), where("code", "==", code)));
@@ -406,11 +428,31 @@ async function addStudent() {
   await renderStudents();
 }
 
+function startEditStudent(s) {
+  editingStudentId = s.id;
+  editingStudentOldCode = s.code || "";
+  $("newStudentName").value = s.name || "";
+  $("newStudentCode").value = s.code || "";
+  $("newStudentClass").value = s.classId || "";
+  $("newStudentParentPhone").value = s.parentPhone || "";
+  $("addStudentBtn").textContent = "حفظ التعديل 🍎";
+  $("cancelEditStudentBtn").classList.remove("hidden");
+  $("newStudentName").scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+function cancelEditStudent() {
+  editingStudentId = null;
+  editingStudentOldCode = "";
+  $("newStudentName").value = ""; $("newStudentCode").value = ""; $("newStudentParentPhone").value = "";
+  $("addStudentBtn").textContent = "إضافة طالب";
+  $("cancelEditStudentBtn").classList.add("hidden");
+}
+
 // توليد كود فريد (6 حروف/أرقام واضحة) والتأكد إنه مش مستخدم — نفس فحص addStudent
-async function genUniqueCode(usedInBatch) {
+async function genUniqueCode(usedInBatch, prefix = "XY") {
   const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
   for (let attempt = 0; attempt < 30; attempt++) {
-    let code = "XY";
+    let code = prefix;
     for (let i = 0; i < 4; i++) code += chars[Math.floor(Math.random() * chars.length)];
     if (usedInBatch.has(code)) continue;
     const dupIdx = await getDoc(doc(db, "loginIndex", code));
@@ -440,6 +482,8 @@ async function bulkImportStudents() {
     const norm = (n) => n.trim().replace(/\s+/g, " ").replace(/ـ/g, "");
     const existingNames = new Set(existingSnap.docs.map(d => norm(d.data().name || "")));
 
+    const className = ($("bulkImportClass").selectedOptions[0]?.textContent || "");
+    const codePrefix = "XY";
     const registered = [];
     const skipped = [];
     const seenInList = new Set();
@@ -456,7 +500,7 @@ async function bulkImportStudents() {
       if (seenInList.has(key)) { skipped.push(`${name} — مكرر في القائمة`); continue; }
       seenInList.add(key);
 
-      const code = await genUniqueCode(usedCodes);
+      const code = await genUniqueCode(usedCodes, codePrefix);
       if (!code) { skipped.push(`${name} — مقدرتش أولّد كود فريد، حاول تاني`); continue; }
       usedCodes.add(code);
 
@@ -498,9 +542,15 @@ async function renderStudents() {
         <div class="item-sub">الكود: ${esc(s.code)} — الصف: ${esc(className(s.classId))}${s.parentPhone ? " — ولي الأمر: " + esc(s.parentPhone) : ""}</div>
       </div>
       <div class="item-actions">
+        <button class="btn btn-small" data-edit-student="${s.id}" type="button">تعديل</button>
         <button class="btn btn-danger btn-small" data-del-student="${s.id}" data-del-code="${esc(s.code)}" type="button">حذف</button>
       </div>
     </div>`).join("");
+  $("studentsList").querySelectorAll("[data-edit-student]").forEach(btn =>
+    btn.addEventListener("click", () => {
+      const st = students.find(x => x.id === btn.dataset.editStudent);
+      if (st) startEditStudent(st);
+    }));
   $("studentsList").querySelectorAll("[data-del-student]").forEach(btn =>
     btn.addEventListener("click", async () => {
       if (!confirm("حذف الطالب ده؟")) return;
