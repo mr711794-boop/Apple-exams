@@ -8,6 +8,9 @@ import {
   getFirestore, collection, doc, getDoc, getDocs, addDoc, setDoc,
   updateDoc, deleteDoc, query, where, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+import {
+  getAuth, signInWithEmailAndPassword, signInAnonymously, signOut, onAuthStateChanged
+} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 
 // ---------------- أدوات مساعدة ----------------
 const $ = (id) => document.getElementById(id);
@@ -28,11 +31,6 @@ function showError(msg) {
 }
 function clearError() { hide($("globalError")); }
 
-async function sha256(text) {
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
-}
-
 function fmtDate(ts) {
   if (!ts) return "";
   const d = ts.toDate ? ts.toDate() : new Date(ts);
@@ -41,8 +39,8 @@ function fmtDate(ts) {
 
 // ---------------- حالة التطبيق ----------------
 let db = null;
-let session = null; // { role: "teacher" } أو { role: "student", studentId, name, classId }
-let pinSetupMode = false;
+let auth = null;
+let session = null; // { role: "teacher", uid } أو { role: "student", studentId, name, code, classId, uid }
 let currentExamId = null;      // الامتحان المفتوح في محرر المدرس
 let examRun = null;            // حالة امتحان الطالب الجاري
 
@@ -72,15 +70,26 @@ function updateTopbar() {
 }
 
 // ---------------- الإشعارات ----------------
-async function addNotification(target, studentId, studentName, type, message) {
+async function addNotification(target, studentId, studentName, type, message, uid = null) {
   await addDoc(collection(db, "notifications"), {
-    target, studentId, studentName, type, message,
+    target, studentId, studentName, type, message, uid,
     createdAt: serverTimestamp()
   });
 }
-async function notifyStudentAndParent(student, type, message) {
-  await addNotification("student", student.id, student.name, type, message);
-  await addNotification("parent", student.id, student.name, type, message);
+async function notifyStudentAndParent(student, type, message, uid = null) {
+  await addNotification("student", student.id, student.name, type, message, uid);
+  await addNotification("parent", student.id, student.name, type, message, uid);
+}
+
+function authErrorText(e) {
+  const c = e?.code || "";
+  if (c.includes("invalid-credential") || c.includes("wrong-password") || c.includes("user-not-found"))
+    return "الإيميل أو كلمة السر غلط.";
+  if (c.includes("invalid-email")) return "صيغة الإيميل مش صح.";
+  if (c.includes("too-many-requests")) return "محاولات كتير غلط. استنى شوية وحاول تاني.";
+  if (c.includes("network")) return "مشكلة في الاتصال بالإنترنت.";
+  if (c.includes("operation-not-allowed")) return "تسجيل الدخول مش مفعّل في Firebase لسه.";
+  return "حصلت مشكلة: " + (e?.message || e);
 }
 
 // ============================================================
@@ -94,6 +103,7 @@ async function init() {
   try {
     const app = initializeApp(FIREBASE_CONFIG);
     db = getFirestore(app);
+    auth = getAuth(app);
   } catch (e) {
     showError("حصلت مشكلة في الاتصال بـ Firebase. تأكد من الإعدادات في firebase-config.js. (" + e.message + ")");
     return;
@@ -101,26 +111,42 @@ async function init() {
 
   bindEvents();
 
-  // هل الرقم السري للمدرس اتعمل قبل كده؟
-  try {
-    const snap = await getDoc(doc(db, "settings", "teacher"));
-    pinSetupMode = !snap.exists();
-  } catch (e) {
-    showError("مش قادر أوصل لقاعدة البيانات. تأكد إن Firestore مفعّلة وقواعد الأمان منشورة (شوف README.md). (" + e.message + ")");
-    return;
-  }
-  if (pinSetupMode) {
-    show($("pinSetupHint"));
-    show($("pinConfirmWrap"));
-    $("pinLabel").textContent = "أنشئ الرقم السري";
-    $("teacherLoginBtn").textContent = "إنشاء الرقم السري والدخول";
-  }
+  // فصل واجهات الدخول: الافتراضي دخول الطالب بس.
+  // دخول المدرس بيظهر فقط من الرابط المنفصل (?teacher=1 أو #teacher).
+  const teacherMode = new URLSearchParams(location.search).get("teacher") === "1" || location.hash === "#teacher";
+  if (teacherMode) { show($("teacherLoginCard")); hide($("studentLoginCard")); }
+
+  // استنى حالة تسجيل الدخول تتحسم قبل ما نكمل جلسة محفوظة
+  await new Promise(res => {
+    const un = onAuthStateChanged(auth, () => { un(); res(); });
+  });
 
   session = loadSession();
+  if (session?.role === "teacher") {
+    if (auth.currentUser && !auth.currentUser.isAnonymous) {
+      session.uid = auth.currentUser.uid; saveSession();
+      updateTopbar();
+      await enterTeacher();
+      return;
+    }
+    session = null; saveSession();
+  } else if (session?.role === "student") {
+    try {
+      if (!auth.currentUser) await signInAnonymously(auth);
+      if (auth.currentUser && !auth.currentUser.isAnonymous) {
+        await signOut(auth);
+        await signInAnonymously(auth);
+      }
+      session.uid = auth.currentUser.uid; saveSession();
+      updateTopbar();
+      await enterStudent();
+      return;
+    } catch {
+      session = null; saveSession();
+    }
+  }
   updateTopbar();
-  if (session?.role === "teacher") { await enterTeacher(); }
-  else if (session?.role === "student") { await enterStudent(); }
-  else { showScreen("loginScreen"); }
+  showScreen("loginScreen");
 }
 
 // ============================================================
@@ -128,7 +154,8 @@ async function init() {
 // ============================================================
 function bindEvents() {
   $("teacherLoginBtn").addEventListener("click", teacherLogin);
-  $("teacherPin").addEventListener("keydown", e => { if (e.key === "Enter") teacherLogin(); });
+  $("teacherEmail").addEventListener("keydown", e => { if (e.key === "Enter") teacherLogin(); });
+  $("teacherPassword").addEventListener("keydown", e => { if (e.key === "Enter") teacherLogin(); });
   $("studentLoginBtn").addEventListener("click", studentLogin);
   $("studentCode").addEventListener("keydown", e => { if (e.key === "Enter") studentLogin(); });
   $("studentName").addEventListener("keydown", e => { if (e.key === "Enter") studentLogin(); });
@@ -157,7 +184,7 @@ function bindEvents() {
   // النتائج والإعدادات
   $("resultsExam").addEventListener("change", renderResults);
   $("saveSettingsBtn").addEventListener("click", saveSettings);
-  $("changePinBtn").addEventListener("click", changePin);
+  $("syncLoginIndexBtn").addEventListener("click", syncLoginIndex);
 
   // الامتحان عند الطالب
   $("submitExamBtn").addEventListener("click", () => submitExam(false));
@@ -198,32 +225,21 @@ function switchTab(tabId) {
 // ============================================================
 async function teacherLogin() {
   clearError();
-  const pin = $("teacherPin").value.trim();
+  const email = $("teacherEmail").value.trim();
+  const password = $("teacherPassword").value;
   const err = $("teacherLoginError");
   hide(err);
-  if (pin.length < 4) { err.textContent = "الرقم السري لازم يكون 4 خانات فأكثر."; show(err); return; }
+  if (!email || !password) { err.textContent = "اكتب الإيميل وكلمة السر."; show(err); return; }
 
   try {
-    const hash = await sha256(pin);
-    if (pinSetupMode) {
-      if (pin !== $("teacherPinConfirm").value.trim()) {
-        err.textContent = "الرقم السري والتأكيد مش زي بعض."; show(err); return;
-      }
-      await setDoc(doc(db, "settings", "teacher"), { pinHash: hash, createdAt: serverTimestamp() });
-      pinSetupMode = false;
-    } else {
-      const snap = await getDoc(doc(db, "settings", "teacher"));
-      if (!snap.exists() || snap.data().pinHash !== hash) {
-        err.textContent = "الرقم السري غلط."; show(err); return;
-      }
-    }
-    session = { role: "teacher" };
+    const cred = await signInWithEmailAndPassword(auth, email, password);
+    session = { role: "teacher", uid: cred.user.uid };
     saveSession();
     updateTopbar();
-    $("teacherPin").value = "";
+    $("teacherPassword").value = "";
     await enterTeacher();
   } catch (e) {
-    err.textContent = "حصلت مشكلة: " + e.message; show(err);
+    err.textContent = authErrorText(e); show(err);
   }
 }
 
@@ -235,30 +251,37 @@ async function studentLogin() {
   hide(err);
   if (!nameIn || !code) { err.textContent = "اكتب اسمك وكود الطالب."; show(err); return; }
   try {
-    const q = query(collection(db, "students"), where("code", "==", code));
-    const snap = await getDocs(q);
-    if (snap.empty) { err.textContent = "الكود ده مش موجود. تأكد من الكود وحاول تاني."; show(err); return; }
-    const s = snap.docs[0];
+    // تسجيل Anonymous تلقائي ورا الكواليس (الشكل قدام الطالب زي ما هو: اسم + كود)
+    if (!auth.currentUser || !auth.currentUser.isAnonymous) {
+      if (auth.currentUser) await signOut(auth);
+      await signInAnonymously(auth);
+    }
+    const snap = await getDoc(doc(db, "loginIndex", code));
+    if (!snap.exists()) { err.textContent = "الكود ده مش موجود. تأكد من الكود وحاول تاني."; show(err); return; }
+    const d = snap.data();
     const norm = (t) => (t || "").trim().replace(/\s+/g, " ").replace(/ـ/g, "").toLowerCase();
-    if (norm(s.data().name) !== norm(nameIn)) {
+    if (norm(d.name) !== norm(nameIn)) {
       err.textContent = "الاسم أو الكود مش صح. اكتب اسمك زي ما هو مسجل عند المستر بالظبط.";
       show(err); return;
     }
-    session = { role: "student", studentId: s.id, name: s.data().name, code: s.data().code, classId: s.data().classId };
+    // حفظ الـuid الحالي في الفهرس عشان الإشعارات توصله (أفضل محاولة — مش شرط للدخول)
+    try { await updateDoc(doc(db, "loginIndex", code), { uid: auth.currentUser.uid }); } catch { /* تجاهل */ }
+    session = { role: "student", studentId: d.studentId, name: d.name, code, classId: d.classId, uid: auth.currentUser.uid };
     saveSession();
     updateTopbar();
     $("studentCode").value = ""; $("studentName").value = "";
     await enterStudent();
   } catch (e) {
-    err.textContent = "حصلت مشكلة: " + e.message; show(err);
+    err.textContent = authErrorText(e); show(err);
   }
 }
 
-function logout() {
+async function logout() {
   stopExamRun();
   session = null;
   saveSession();
   updateTopbar();
+  try { await signOut(auth); } catch { /* تجاهل */ }
   showScreen("loginScreen");
 }
 
@@ -323,10 +346,13 @@ async function addStudent() {
     err.textContent = "املأ اسم الطالب والكود والصف."; show(err); return;
   }
   // التأكد إن الكود مش مكرر
+  const dupIdx = await getDoc(doc(db, "loginIndex", code));
   const dup = await getDocs(query(collection(db, "students"), where("code", "==", code)));
-  if (!dup.empty) { err.textContent = "الكود ده مستخدم لطالب تاني. اختار كود مختلف."; show(err); return; }
+  if (dupIdx.exists() || !dup.empty) { err.textContent = "الكود ده مستخدم لطالب تاني. اختار كود مختلف."; show(err); return; }
 
-  await addDoc(collection(db, "students"), { name, code, classId, parentPhone, createdAt: serverTimestamp() });
+  const ref = await addDoc(collection(db, "students"), { name, code, classId, parentPhone, createdAt: serverTimestamp() });
+  // فهرس الدخول: بيانات خفيفة من غير رقم ولي الأمر (دي اللي الطالب بيتحقق منها)
+  await setDoc(doc(db, "loginIndex", code), { studentId: ref.id, name, classId, createdAt: serverTimestamp() });
   $("newStudentName").value = ""; $("newStudentCode").value = ""; $("newStudentParentPhone").value = "";
   await renderStudents();
 }
@@ -347,15 +373,37 @@ async function renderStudents() {
         <div class="item-sub">الكود: ${esc(s.code)} — الصف: ${esc(className(s.classId))}${s.parentPhone ? " — ولي الأمر: " + esc(s.parentPhone) : ""}</div>
       </div>
       <div class="item-actions">
-        <button class="btn btn-danger btn-small" data-del-student="${s.id}" type="button">حذف</button>
+        <button class="btn btn-danger btn-small" data-del-student="${s.id}" data-del-code="${esc(s.code)}" type="button">حذف</button>
       </div>
     </div>`).join("");
   $("studentsList").querySelectorAll("[data-del-student]").forEach(btn =>
     btn.addEventListener("click", async () => {
       if (!confirm("حذف الطالب ده؟")) return;
       await deleteDoc(doc(db, "students", btn.dataset.delStudent));
+      if (btn.dataset.delCode) await deleteDoc(doc(db, "loginIndex", btn.dataset.delCode));
       await renderStudents();
     }));
+}
+
+// مزامنة فهرس الدخول من بيانات الطلبة الحالية (مرة واحدة بعد التأمين، أو عند الحاجة)
+async function syncLoginIndex() {
+  const msg = $("syncLoginIndexMsg");
+  try {
+    const snap = await getDocs(collection(db, "students"));
+    let n = 0;
+    for (const d of snap.docs) {
+      const s = d.data();
+      if (!s.code) continue;
+      await setDoc(doc(db, "loginIndex", s.code),
+        { studentId: d.id, name: s.name, classId: s.classId }, { merge: true });
+      n++;
+    }
+    msg.textContent = `اتزامن ${n} طالب في فهرس الدخول ✅`;
+    show(msg);
+  } catch (e) {
+    msg.textContent = "حصلت مشكلة: " + e.message;
+    show(msg);
+  }
 }
 
 // ---------- الامتحانات ----------
@@ -601,8 +649,13 @@ async function publishExam() {
   const studentsSnap = await getDocs(query(collection(db, "students"), where("classId", "==", exam.classId)));
   for (const d of studentsSnap.docs) {
     const s = { id: d.id, ...d.data() };
+    let uid = null;
+    try {
+      const li = await getDoc(doc(db, "loginIndex", s.code));
+      if (li.exists()) uid = li.data().uid || null;
+    } catch { /* تجاهل */ }
     await notifyStudentAndParent(s, "exam_published",
-      `امتحان جديد: «${exam.title}» — المدة ${exam.durationMin} دقيقة${exam.startAt ? " — يبدأ " + fmtDate(exam.startAt) : ""}.`);
+      `امتحان جديد: «${exam.title}» — المدة ${exam.durationMin} دقيقة${exam.startAt ? " — يبدأ " + fmtDate(exam.startAt) : ""}.`, uid);
   }
   await renderExams();
   await openExamEditor(currentExamId);
@@ -684,13 +737,21 @@ async function gradeEssay(attempt, question, val) {
     status: allGraded ? "graded" : "submitted"
   });
 
+  // تحديث/مسح تنبيه التصحيح (watchFeed)
+  try {
+    const pendingLeft = essays.filter(q => essayGrades[q.id] === undefined).length;
+    if (pendingLeft === 0) await deleteDoc(doc(db, "watchFeed", attempt.id));
+    else await setDoc(doc(db, "watchFeed", attempt.id), { pendingEssays: pendingLeft }, { merge: true });
+  } catch { /* تجاهل */ }
+
   if (allGraded) {
     const studentSnap = await getDoc(doc(db, "students", attempt.studentId));
     const examSnap = await getDoc(doc(db, "exams", attempt.examId));
     if (studentSnap.exists() && examSnap.exists()) {
       const s = { id: studentSnap.id, ...studentSnap.data() };
       await notifyStudentAndParent(s, "grade_approved",
-        `درجة «${s.name}» في امتحان «${examSnap.data().title}»: ${finalScore} من ${totalMarks}.`);
+        `درجة «${s.name}» في امتحان «${examSnap.data().title}»: ${finalScore} من ${totalMarks}.`,
+        attempt.uid || null);
     }
   }
 }
@@ -701,6 +762,7 @@ async function resetAttempt(attemptId) {
     status: "reset", answers: {}, answerImages: {}, essayGrades: {},
     mcqScore: null, finalScore: null, resetAt: serverTimestamp()
   });
+  try { await deleteDoc(doc(db, "watchFeed", attemptId)); } catch { /* تجاهل */ }
   await renderResults();
 }
 
@@ -767,6 +829,7 @@ function openRegrade(attempt, questions) {
     await updateDoc(doc(db, "attempts", attempt.id), {
       essayGrades, finalScore: (attempt.mcqScore || 0) + essayScore, status: "graded"
     });
+    try { await deleteDoc(doc(db, "watchFeed", attempt.id)); } catch { /* تجاهل */ }
     await renderResults();
   });
 }
@@ -799,20 +862,6 @@ async function saveSettings() {
   setTimeout(() => hide($("settingsSaved")), 2500);
 }
 
-async function changePin() {
-  const msg = $("changePinMsg");
-  const pin = $("newPin").value.trim();
-  const confirmPin = $("newPinConfirm").value.trim();
-  msg.className = "error-text";
-  if (pin.length < 4) { msg.textContent = "الرقم السري لازم يكون 4 خانات فأكثر."; show(msg); return; }
-  if (pin !== confirmPin) { msg.textContent = "الرقم السري والتأكيد مش زي بعض."; show(msg); return; }
-  await updateDoc(doc(db, "settings", "teacher"), { pinHash: await sha256(pin) });
-  msg.className = "success-text";
-  msg.textContent = "اتغير الرقم السري ✅";
-  show(msg);
-  $("newPin").value = ""; $("newPinConfirm").value = "";
-}
-
 // ============================================================
 // شاشة الطالب
 // ============================================================
@@ -833,7 +882,7 @@ async function enterStudent() {
 async function renderStudentExams() {
   const [exams, attemptsSnap] = await Promise.all([
     getExams(),
-    getDocs(query(collection(db, "attempts"), where("studentId", "==", session.studentId)))
+    getDocs(query(collection(db, "attempts"), where("uid", "==", session.uid)))
   ]);
   const attempts = attemptsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
   const now = new Date();
@@ -865,7 +914,7 @@ async function renderStudentExams() {
 
 async function renderStudentNotifications() {
   const snap = await getDocs(query(collection(db, "notifications"),
-    where("studentId", "==", session.studentId), where("target", "==", "student")));
+    where("uid", "==", session.uid), where("target", "==", "student")));
   const items = snap.docs.map(d => ({ id: d.id, ...d.data() }))
     .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0))
     .slice(0, 30);
@@ -885,7 +934,7 @@ async function startExam(examId) {
   clearError();
   // دخول مرة واحدة: التأكد إنه ما سلّمش قبل كده
   const existing = await getDocs(query(collection(db, "attempts"),
-    where("studentId", "==", session.studentId), where("examId", "==", examId)));
+    where("uid", "==", session.uid), where("examId", "==", examId)));
   if (existing.docs.some(d => d.data().status !== "reset")) { showError("انت سلّمت الامتحان ده قبل كده، والدخول مرة واحدة بس."); return; }
 
   const examSnap = await getDoc(doc(db, "exams", examId));
@@ -1243,7 +1292,8 @@ async function submitExam(auto) {
       return;
     }
     const ref = await addDoc(collection(db, "attempts"), {
-      examId, studentId: session.studentId,
+      examId, studentId: session.studentId, studentName: session.name,
+      uid: auth.currentUser?.uid || session.uid || null,
       answers, answerImages, mcqScore,
       essayGrades: {},
       finalScore: hasEssay ? mcqScore : mcqScore,
@@ -1251,13 +1301,22 @@ async function submitExam(auto) {
       submittedAt: serverTimestamp()
     });
 
-    // إشعار انتهاء الامتحان للطالب وولي الأمر
-    const studentSnap = await getDoc(doc(db, "students", session.studentId));
-    if (studentSnap.exists()) {
-      const s = { id: studentSnap.id, ...studentSnap.data() };
-      await notifyStudentAndParent(s, "exam_ended",
-        `«${s.name}» سلّم امتحان «${exam.title}».${hasEssay ? " الدرجة النهائية هتظهر بعد تصحيح الأسئلة المقالية." : ` الدرجة: ${mcqScore} من ${totalMarks}.`}`);
+    // تنبيه تصحيح المقالي (watchFeed) — بيقراه فحص التنبيه الدوري
+    if (hasEssay) {
+      try {
+        await setDoc(doc(db, "watchFeed", ref.id), {
+          attemptId: ref.id, examId, examTitle: exam.title,
+          studentId: session.studentId, studentName: session.name,
+          pendingEssays: questions.filter(q => q.type === "essay").length,
+          createdAt: serverTimestamp()
+        });
+      } catch { /* التسليم نفسه نجح — التنبيه مش شرط */ }
     }
+
+    // إشعار انتهاء الامتحان للطالب وولي الأمر
+    await notifyStudentAndParent({ id: session.studentId, name: session.name }, "exam_ended",
+      `«${session.name}» سلّم امتحان «${exam.title}».${hasEssay ? " الدرجة النهائية هتظهر بعد تصحيح الأسئلة المقالية." : ` الدرجة: ${mcqScore} من ${totalMarks}.`}`,
+      auth.currentUser?.uid || session.uid || null);
 
     stopExamRun();
     await showResult(ref.id);

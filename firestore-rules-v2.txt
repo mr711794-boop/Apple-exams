@@ -1,0 +1,50 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isTeacher() {
+      return request.auth != null && request.auth.uid == "TEACHER_UID_HERE";
+    }
+    function signedIn() { return request.auth != null; }
+
+    match /settings/site {
+      allow read: if signedIn();
+      allow write: if isTeacher();
+    }
+    match /settings/{docId} { allow read, write: if isTeacher(); }
+    match /classes/{docId} {
+      allow read: if signedIn();
+      allow write: if isTeacher();
+    }
+    match /students/{docId} { allow read, write: if isTeacher(); }
+    match /loginIndex/{code} {
+      allow get: if signedIn();
+      allow list: if isTeacher();
+      allow create, delete: if isTeacher();
+      allow update: if isTeacher()
+        || (signedIn()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid']));
+    }
+    match /exams/{docId} {
+      allow read: if signedIn();
+      allow write: if isTeacher();
+    }
+    match /questions/{docId} {
+      allow read: if signedIn();
+      allow write: if isTeacher();
+    }
+    match /attempts/{docId} {
+      allow create: if signedIn();
+      allow read, update: if isTeacher() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow delete: if isTeacher();
+    }
+    match /notifications/{docId} {
+      allow create: if signedIn();
+      allow read: if isTeacher() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow update, delete: if isTeacher();
+    }
+    match /watchFeed/{docId} {
+      allow read: if signedIn();
+      allow create, update, delete: if signedIn();
+    }
+  }
+}

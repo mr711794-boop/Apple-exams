@@ -6,7 +6,7 @@
 <title>امتحانات التفاحة — المستر محمد رمضان</title>
 <meta name="description" content="منصة امتحانات المستر محمد رمضان (مستر فيزيا) لطلبة السنتر والمنصة">
 <link rel="icon" href="logo.jpg?v=3">
-<link rel="stylesheet" href="style.css?v=11">
+<link rel="stylesheet" href="style.css?v=12">
 </head>
 <body>
 
@@ -48,24 +48,23 @@
     </div>
 
     <div class="login-grid">
-      <!-- دخول المدرس -->
-      <div class="card">
+      <!-- دخول المدرس (يظهر فقط من الرابط المنفصل ?teacher=1) -->
+      <div class="card hidden" id="teacherLoginCard">
         <h2>👨‍🏫 دخول المدرس</h2>
-        <p id="pinSetupHint" class="hint hidden">أول مرة: أنشئ رقمًا سريًا (4 خانات فأكثر) واحفظه في مكان آمن بره الموقع.</p>
         <label class="field">
-          <span id="pinLabel">🍎 الرقم السري</span>
-          <input id="teacherPin" type="password" inputmode="numeric" autocomplete="off" placeholder="••••">
+          <span>🍎 البريد الإلكتروني</span>
+          <input id="teacherEmail" type="email" autocomplete="username" placeholder="email@example.com">
         </label>
-        <label class="field hidden" id="pinConfirmWrap">
-          <span>🍎 تأكيد الرقم السري</span>
-          <input id="teacherPinConfirm" type="password" inputmode="numeric" autocomplete="off" placeholder="••••">
+        <label class="field">
+          <span>🍎 كلمة السر</span>
+          <input id="teacherPassword" type="password" autocomplete="current-password" placeholder="••••••••">
         </label>
         <button id="teacherLoginBtn" class="btn btn-primary btn-block" type="button">دخول المدرس</button>
         <p id="teacherLoginError" class="error-text hidden"></p>
       </div>
 
       <!-- دخول الطالب -->
-      <div class="card">
+      <div class="card" id="studentLoginCard">
         <h2>🎓 دخول الطالب</h2>
         <p class="hint">اكتب اسمك وكود الدخول اللي استلمته من المستر.</p>
         <label class="field">
@@ -120,6 +119,8 @@
         <h3>الطلبة</h3>
         <label class="field"><span>🍎 فلترة حسب الصف</span><select id="studentsFilterClass"></select></label>
         <div id="studentsList" class="list"></div>
+        <button id="syncLoginIndexBtn" class="btn btn-ghost btn-small" type="button">🔄 مزامنة فهرس دخول الطلبة</button>
+        <p id="syncLoginIndexMsg" class="hint hidden"></p>
       </div>
     </div>
 
@@ -234,13 +235,8 @@
         <p id="settingsSaved" class="success-text hidden">اتحفظت ✅</p>
       </div>
       <div class="card">
-        <h3>تغيير الرقم السري</h3>
-        <div class="grid-2">
-          <label class="field"><span>🍎 الرقم السري الجديد</span><input id="newPin" type="password" inputmode="numeric" autocomplete="off"></label>
-          <label class="field"><span>🍎 تأكيد الرقم السري الجديد</span><input id="newPinConfirm" type="password" inputmode="numeric" autocomplete="off"></label>
-        </div>
-        <button id="changePinBtn" class="btn btn-primary" type="button">تغيير الرقم السري</button>
-        <p id="changePinMsg" class="hidden"></p>
+        <h3>حساب المدرس</h3>
+        <p class="hint">دخول المدرس بقى بالإيميل وكلمة السر (Firebase Auth). تغيير كلمة السر بيتم من Firebase Console ← Authentication ← Users.</p>
       </div>
     </div>
   </section>
@@ -337,6 +333,6 @@
   <p>امتحانات التفاحة — المستر محمد رمضان (مستر فيزيا)</p>
 </footer>
 
-<script type="module" src="app.js?v=11"></script>
+<script type="module" src="app.js?v=12"></script>
 </body>
 </html>
