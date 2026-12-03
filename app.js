@@ -37,6 +37,49 @@ function fmtDate(ts) {
   return d.toLocaleString("ar-EG", { dateStyle: "medium", timeStyle: "short" });
 }
 
+// وقت الساعة فقط (بداية/نهاية الامتحان)
+function fmtTime(ts) {
+  if (!ts) return "—";
+  const d = ts.toDate ? ts.toDate() : new Date(ts);
+  return d.toLocaleTimeString("ar-EG", { hour: "numeric", minute: "2-digit" });
+}
+
+// معلومات جهاز الطالب (تليفون/متصفح) — best effort، أي فشل يرجع قيم فاضية من غير ما يكسر التسليم
+async function getDeviceInfo() {
+  const ua = navigator.userAgent || "";
+  let deviceName = "";
+  try {
+    if (navigator.userAgentData?.getHighEntropyValues) {
+      const hi = await navigator.userAgentData.getHighEntropyValues(["model", "platform"]);
+      if (hi.model) deviceName = hi.model;
+    }
+  } catch { /* تجاهل */ }
+  if (!deviceName) {
+    if (/iPhone/i.test(ua)) deviceName = "iPhone";
+    else if (/iPad/i.test(ua)) deviceName = "iPad";
+    else {
+      const m = ua.match(/Android[^;]*;\s*([^;)]+?)(?:\s+Build|\))/i);
+      if (m) deviceName = m[1].trim();
+      else if (/Android/i.test(ua)) deviceName = "Android";
+    }
+  }
+  return { deviceUA: ua, deviceName };
+}
+
+// مدة الامتحان بصيغة مقروءة (للمحاولات القديمة من غير startedAt ترجع "غير مسجلة")
+function fmtDuration(sec) {
+  if (sec == null || isNaN(sec) || sec < 0) return "غير مسجلة";
+  sec = Math.round(sec);
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  const parts = [];
+  if (h > 0) parts.push(`${h} ساعة`);
+  if (m > 0) parts.push(`${m} دقيقة`);
+  if (s > 0 || parts.length === 0) parts.push(`${s} ثانية`);
+  return parts.join(" ");
+}
+
 // ---------------- حالة التطبيق ----------------
 let db = null;
 let auth = null;
@@ -787,7 +830,7 @@ async function renderResults() {
       <div class="item-main">
         <span class="item-title">${esc(studentName(a.studentId))}</span>
         <span class="status-chip ${a.status === "graded" ? "status-done" : "status-pending"}">${a.status === "graded" ? "درجة نهائية" : "مستني تصحيح المقالي"}</span>
-        <div class="item-sub">الاختياري: ${a.mcqScore ?? 0} — المجموع: ${a.finalScore ?? a.mcqScore ?? 0} من ${totalMarks} — سلّم: ${fmtDate(a.submittedAt)}</div>
+        <div class="item-sub">الاختياري: ${a.mcqScore ?? 0} — المجموع: ${a.finalScore ?? a.mcqScore ?? 0} من ${totalMarks} — سلّم: ${fmtDate(a.submittedAt)} — من ${fmtTime(a.startedAt)} إلى ${fmtTime(a.submittedAt)} — مدة الامتحان: ${fmtDuration(a.durationSec)} — التليفون: ${esc(a.deviceName || "—")}</div>
       </div>
       <div class="item-actions">
         <button class="btn btn-primary btn-small" data-regrade="${a.id}" type="button">تعديل التصحيح</button>
@@ -949,6 +992,7 @@ async function startExam(examId) {
     answerImages: {},
     violations: 0,
     pickingImage: false,
+    startedAtMs: Date.now(),
     deadline: Date.now() + exam.durationMin * 60 * 1000,
     timerId: null,
     submitted: false
@@ -1291,6 +1335,10 @@ async function submitExam(auto) {
       showError("صور الحل كبيرة أوي. صوّر من مسافة أقرب أو قلل عدد الصور وحاول تاني.");
       return;
     }
+    // مدة الامتحان: وقت البدء والمدة بالثواني (لو وقت البدء مش متاح تتساب فاضية)
+    const startedAtMs = examRun.startedAtMs || null;
+    const durationSec = startedAtMs ? Math.max(0, Math.round((Date.now() - startedAtMs) / 1000)) : null;
+    const { deviceUA, deviceName } = await getDeviceInfo();
     const ref = await addDoc(collection(db, "attempts"), {
       examId, studentId: session.studentId, studentName: session.name,
       uid: auth.currentUser?.uid || session.uid || null,
@@ -1298,6 +1346,9 @@ async function submitExam(auto) {
       essayGrades: {},
       finalScore: hasEssay ? mcqScore : mcqScore,
       status: hasEssay ? "submitted" : "graded",
+      startedAt: startedAtMs ? new Date(startedAtMs) : null,
+      durationSec,
+      deviceUA, deviceName,
       submittedAt: serverTimestamp()
     });
 
