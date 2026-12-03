@@ -212,6 +212,11 @@ function bindEvents() {
   // الصفوف والطلبة
   $("addClassBtn").addEventListener("click", addClass);
   $("addStudentBtn").addEventListener("click", addStudent);
+  $("bulkImportBtn").addEventListener("click", bulkImportStudents);
+  $("bulkImportCopyBtn").addEventListener("click", () => {
+    $("bulkImportResult").select();
+    navigator.clipboard?.writeText($("bulkImportResult").value).catch(() => document.execCommand("copy"));
+  });
   $("studentsFilterClass").addEventListener("change", renderStudents);
 
   // الامتحانات
@@ -372,6 +377,7 @@ async function renderClasses() {
   // تعبئة القوائم المنسدلة
   const opts = classes.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join("");
   $("newStudentClass").innerHTML = opts || `<option value="">— لا توجد صفوف —</option>`;
+  $("bulkImportClass").innerHTML = opts || `<option value="">— لا توجد صفوف —</option>`;
   $("examClass").innerHTML = opts || `<option value="">— لا توجد صفوف —</option>`;
   $("studentsFilterClass").innerHTML = `<option value="">كل الصفوف</option>` + opts;
   $("examNoClassWarn").classList.toggle("hidden", classes.length > 0);
@@ -398,6 +404,82 @@ async function addStudent() {
   await setDoc(doc(db, "loginIndex", code), { studentId: ref.id, name, classId, createdAt: serverTimestamp() });
   $("newStudentName").value = ""; $("newStudentCode").value = ""; $("newStudentParentPhone").value = "";
   await renderStudents();
+}
+
+// توليد كود فريد (6 حروف/أرقام واضحة) والتأكد إنه مش مستخدم — نفس فحص addStudent
+async function genUniqueCode(usedInBatch) {
+  const chars = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  for (let attempt = 0; attempt < 30; attempt++) {
+    let code = "XY";
+    for (let i = 0; i < 4; i++) code += chars[Math.floor(Math.random() * chars.length)];
+    if (usedInBatch.has(code)) continue;
+    const dupIdx = await getDoc(doc(db, "loginIndex", code));
+    if (dupIdx.exists()) continue;
+    const dup = await getDocs(query(collection(db, "students"), where("code", "==", code)));
+    if (!dup.empty) continue;
+    return code;
+  }
+  return null;
+}
+
+// استيراد طلبة بالجملة: كل سطر «الاسم» أو «الاسم، رقم ولي الأمر»
+async function bulkImportStudents() {
+  const err = $("bulkImportError"); hide(err);
+  const summary = $("bulkImportSummary"); hide(summary);
+  const classId = $("bulkImportClass").value;
+  const raw = $("bulkImportText").value || "";
+  const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (!classId) { err.textContent = "اختار الصف الأول."; show(err); return; }
+  if (!lines.length) { err.textContent = "اكتب أسماء الطلبة الأول (كل طالب في سطر)."; show(err); return; }
+
+  const btn = $("bulkImportBtn");
+  btn.disabled = true; btn.textContent = "جاري التسجيل…";
+  try {
+    // أسماء موجودة أصلًا في نفس الصف (عشان منتخطاش نسخة تانية)
+    const existingSnap = await getDocs(query(collection(db, "students"), where("classId", "==", classId)));
+    const norm = (n) => n.trim().replace(/\s+/g, " ").replace(/ـ/g, "");
+    const existingNames = new Set(existingSnap.docs.map(d => norm(d.data().name || "")));
+
+    const registered = [];
+    const skipped = [];
+    const seenInList = new Set();
+    const usedCodes = new Set();
+
+    for (const line of lines) {
+      // فصل الاسم عن رقم ولي الأمر: فاصلة أو فاصلة عربية أو شرطة أو تاب
+      const parts = line.split(/[,،;؛\t]|\s+-\s+/);
+      const name = (parts[0] || "").trim().replace(/\s+/g, " ");
+      const parentPhone = (parts.slice(1).join(" ") || "").replace(/[^\d+]/g, "").trim();
+      if (!name) { skipped.push(`${line} — سطر من غير اسم`); continue; }
+      const key = norm(name);
+      if (existingNames.has(key)) { skipped.push(`${name} — موجود أصلًا في الصف`); continue; }
+      if (seenInList.has(key)) { skipped.push(`${name} — مكرر في القائمة`); continue; }
+      seenInList.add(key);
+
+      const code = await genUniqueCode(usedCodes);
+      if (!code) { skipped.push(`${name} — مقدرتش أولّد كود فريد، حاول تاني`); continue; }
+      usedCodes.add(code);
+
+      const ref = await addDoc(collection(db, "students"), { name, code, classId, parentPhone, createdAt: serverTimestamp() });
+      await setDoc(doc(db, "loginIndex", code), { studentId: ref.id, name, classId, createdAt: serverTimestamp() });
+      registered.push({ name, code });
+      existingNames.add(key);
+    }
+
+    $("bulkImportResult").value = registered.map(r => `${r.name} — ${r.code}`).join("\n");
+    show($("bulkImportResultWrap"));
+    show($("bulkImportCopyBtn"));
+    let msg = `اتسجل ${registered.length} طالب ✅`;
+    if (skipped.length) msg += ` — واتخطّى ${skipped.length}: ${skipped.join("؛ ")}`;
+    summary.textContent = msg;
+    show(summary);
+    if (registered.length) $("bulkImportText").value = "";
+    await renderStudents();
+  } catch (e) {
+    err.textContent = "حصلت مشكلة: " + e.message; show(err);
+  } finally {
+    btn.disabled = false; btn.textContent = "سجّل الكل 🍎";
+  }
 }
 
 async function renderStudents() {
