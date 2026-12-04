@@ -1728,7 +1728,7 @@ async function showResult(attemptId) {
   const pct = totalMarks ? (scoreVal / totalMarks) * 100 : 0;
   const pctTxt = (Math.round(pct * 10) / 10).toString().replace(/\.0$/, "");
   const comment = !isFinal ? "" :
-    pct >= 100 ? "ممتاز ، توب ، عظيم ، سندال ، جامد ، تنين ، تستاهل تاخد قلبي ❤️" :
+    pct >= 100 ? "ممتاز ، توب ، عظيم ، سندال ، جامد ، تنين ، تستاهل نجمة" :
     pct >= 90 ? "ممتاز اللهم بارك" :
     pct >= 80 ? "جيد جدا عندنا احسن من كدة بس شوية تركيز" :
     pct >= 70 ? "جيد ، محتاج مراجعة و تركز شوية" :
