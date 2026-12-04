@@ -226,6 +226,7 @@ function bindEvents() {
     $("mcqOptions").style.display = $("qType").value === "mcq" ? "" : "none";
   });
   $("qImageFile").addEventListener("change", previewQuestionImage);
+  $("qSolutionImageFile").addEventListener("change", previewSolutionImage);
   $("addQuestionBtn").addEventListener("click", addQuestion);
   $("bulkImagesFile").addEventListener("change", handleBulkImagesSelection);
   $("saveBulkImagesBtn").addEventListener("click", saveBulkImageQuestions);
@@ -259,6 +260,13 @@ function bindEvents() {
   $("saveExamEditBtn").addEventListener("click", saveExamEdit);
   $("cancelEditQBtn").addEventListener("click", cancelEditQuestion);
   $("backToExamsBtn").addEventListener("click", enterStudent);
+  $("toggleDetailedBtn").addEventListener("click", () => {
+    const box = $("detailedReview");
+    if (!box) return;
+    const opening = box.classList.contains("hidden");
+    box.classList.toggle("hidden", !opening);
+    $("toggleDetailedBtn").textContent = opening ? "إخفاء الإجابات التفصيلية 🍎" : "عرض الإجابات التفصيلية 🍎";
+  });
 }
 
 function switchTab(tabId) {
@@ -597,6 +605,8 @@ async function createExam() {
     title, classId, durationMin,
     startAt: startVal ? new Date(startVal) : null,
     status: "draft",
+    showDetailedAnswers: false,
+    solutionVideoUrl: "",
     createdAt: serverTimestamp()
   });
   $("examTitle").value = ""; $("examStartAt").value = "";
@@ -618,7 +628,7 @@ async function renderExams() {
       <div class="item-main">
         <span class="item-title">${esc(e.title)}</span>
         <span class="status-chip ${e.status === "published" ? "status-published" : "status-draft"}">${e.status === "published" ? "منشور" : "مسودة"}</span>
-        <div class="item-sub">الصف: ${esc(className(e.classId))} — المدة: ${e.durationMin} دقيقة${e.startAt ? " — يبدأ: " + fmtDate(e.startAt) : ""}</div>
+        <div class="item-sub">الصف: ${esc(className(e.classId))} — المدة: ${e.durationMin} دقيقة${e.startAt ? " — يبدأ: " + fmtDate(e.startAt) : ""}${e.showDetailedAnswers ? " — الإجابات التفصيلية: مفعّلة 🍎" : ""}</div>
       </div>
       <div class="item-actions">
         <button class="btn btn-primary btn-small" data-edit-exam="${e.id}" type="button">${e.status === "published" ? "عرض الأسئلة" : "الأسئلة والنشر"}</button>
@@ -660,6 +670,8 @@ async function openExamEditor(examId) {
   $("editExamDuration").value = exam.durationMin;
   $("editExamStartAt").value = exam.startAt?.toDate
     ? new Date(exam.startAt.toDate().getTime() - exam.startAt.toDate().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
+  $("editExamShowDetailed").checked = exam.showDetailedAnswers === true;
+  $("editExamSolutionVideoUrl").value = exam.solutionVideoUrl || "";
   cancelEditQuestion();
   resetBulkImages();
   show($("examEditor"));
@@ -677,8 +689,14 @@ async function saveExamEdit() {
   if (!title || !classId || !durationMin || durationMin < 1) {
     err.textContent = "املأ العنوان والصف والمدة."; show(err); return;
   }
+  const solutionVideoUrl = $("editExamSolutionVideoUrl").value.trim();
+  if (solutionVideoUrl && !/^https?:\/\//i.test(solutionVideoUrl)) {
+    err.textContent = "رابط فيديو الحل لازم يبدأ بـ https:// — أو سيبه فاضي."; show(err); return;
+  }
   await updateDoc(doc(db, "exams", currentExamId), {
-    title, classId, durationMin, startAt: startVal ? new Date(startVal) : null
+    title, classId, durationMin, startAt: startVal ? new Date(startVal) : null,
+    showDetailedAnswers: $("editExamShowDetailed").checked === true,
+    solutionVideoUrl
   });
   await renderExams();
   await openExamEditor(currentExamId);
@@ -704,6 +722,7 @@ async function renderQuestions() {
         ${q.imageUrl ? `<img class="question-img" src="${esc(q.imageUrl)}" alt="صورة السؤال">` : ""}
         ${q.type === "mcq" ? `<div class="item-sub">${q.options.map((o, j) =>
           `${letters[j]}) ${esc(o)}${j === q.correctIndex ? " ✅" : ""}`).join(" &nbsp; ")}</div>` : ""}
+        ${q.solutionImageUrl ? `<div class="item-sub">🍎 صورة الحل التفصيلي:</div><img class="question-img" src="${esc(q.solutionImageUrl)}" alt="صورة الحل">` : ""}
       </div>
       <div class="item-actions">
         <button class="btn btn-primary btn-small" data-edit-q="${q.id}" type="button">تعديل</button>
@@ -750,6 +769,23 @@ function previewQuestionImage() {
   reader.readAsDataURL(file);
 }
 
+// معاينة صورة الحل التفصيلي (نفس تصغير صورة السؤال: عرض أقصى 900 — JPEG بجودة 0.8)
+let pendingSolutionImageData = "";
+async function previewSolutionImage() {
+  const file = $("qSolutionImageFile").files[0];
+  pendingSolutionImageData = "";
+  hide($("qSolutionImagePreview"));
+  if (!file) return;
+  try {
+    pendingSolutionImageData = await shrinkImageFile(file);
+    $("qSolutionImagePreview").src = pendingSolutionImageData;
+    show($("qSolutionImagePreview"));
+  } catch {
+    pendingSolutionImageData = "";
+    hide($("qSolutionImagePreview"));
+  }
+}
+
 let editingQuestionId = null;
 function editQuestion(q) {
   editingQuestionId = q.id;
@@ -763,6 +799,10 @@ function editQuestion(q) {
   pendingImageData = (q.imageUrl && q.imageUrl.startsWith("data:")) ? q.imageUrl : "";
   if (pendingImageData) { $("qImagePreview").src = pendingImageData; show($("qImagePreview")); }
   else hide($("qImagePreview"));
+  $("qSolutionImageUrl").value = (q.solutionImageUrl && !q.solutionImageUrl.startsWith("data:")) ? q.solutionImageUrl : "";
+  pendingSolutionImageData = (q.solutionImageUrl && q.solutionImageUrl.startsWith("data:")) ? q.solutionImageUrl : "";
+  if (pendingSolutionImageData) { $("qSolutionImagePreview").src = pendingSolutionImageData; show($("qSolutionImagePreview")); }
+  else hide($("qSolutionImagePreview"));
   if (q.type === "mcq") {
     [0, 1, 2, 3].forEach(i => { $("qOpt" + i).value = q.options?.[i] || ""; });
     document.querySelector(`input[name="qCorrect"][value="${q.correctIndex ?? 0}"]`).checked = true;
@@ -777,6 +817,8 @@ function cancelEditQuestion() {
   hide($("cancelEditQBtn"));
   $("qText").value = ""; $("qImageUrl").value = ""; $("qImageFile").value = "";
   pendingImageData = ""; hide($("qImagePreview"));
+  $("qSolutionImageUrl").value = ""; $("qSolutionImageFile").value = "";
+  pendingSolutionImageData = ""; hide($("qSolutionImagePreview"));
   [0, 1, 2, 3].forEach(i => { $("qOpt" + i).value = ""; });
 }
 
@@ -791,8 +833,12 @@ async function addQuestion() {
   if (imageUrl && imageUrl.length > 900000) {
     err.textContent = "الصورة كبيرة أوي. استخدم رابط صورة أو صورة أصغر."; show(err); return;
   }
+  const solutionImageUrl = pendingSolutionImageData || $("qSolutionImageUrl").value.trim();
+  if (solutionImageUrl && solutionImageUrl.length > 900000) {
+    err.textContent = "صورة الحل كبيرة أوي. استخدم رابط صورة أو صورة أصغر."; show(err); return;
+  }
 
-  const data = { examId: currentExamId, type, text, imageUrl, marks, createdAt: serverTimestamp() };
+  const data = { examId: currentExamId, type, text, imageUrl, solutionImageUrl, marks, createdAt: serverTimestamp() };
   if (type === "mcq") {
     const options = [0, 1, 2, 3].map(i => $("qOpt" + i).value.trim());
     if (options.some(o => !o)) { err.textContent = "الاختياري لازم 4 اختيارات كاملة."; show(err); return; }
@@ -809,6 +855,8 @@ async function addQuestion() {
     await addDoc(collection(db, "questions"), data);
     $("qText").value = ""; $("qImageUrl").value = ""; $("qImageFile").value = "";
     pendingImageData = ""; hide($("qImagePreview"));
+    $("qSolutionImageUrl").value = ""; $("qSolutionImageFile").value = "";
+    pendingSolutionImageData = ""; hide($("qSolutionImagePreview"));
     [0, 1, 2, 3].forEach(i => { $("qOpt" + i).value = ""; });
   }
   await renderQuestions();
@@ -1685,6 +1733,12 @@ async function submitExam(auto) {
 // ============================================================
 // النتيجة ومراجعة الإجابات
 // ============================================================
+// استخراج معرّف فيديو YouTube من رابط (watch / youtu.be / shorts / embed) — يرجع "" لو مش YouTube
+function youtubeVideoId(url) {
+  const m = String(url || "").match(/(?:youtube\.com\/(?:watch\?[^#]*v=|shorts\/|embed\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/);
+  return m ? m[1] : "";
+}
+
 async function showResult(attemptId) {
   const snap = await getDoc(doc(db, "attempts", attemptId));
   if (!snap.exists()) return;
@@ -1700,29 +1754,49 @@ async function showResult(attemptId) {
   $("resultTitle").textContent = "نتيجتك في «" + exam.title + "»";
   const isFinal = attempt.status === "graded";
 
-  const review = questions.map((q, i) => {
-    const ans = attempt.answers?.[q.id];
-    if (q.type === "mcq") {
-      const ok = ans === q.correctIndex;
+  // الإجابات التفصيلية بتظهر فقط لو المدرس فعّلها للامتحان ده — من غير تفعيل، المراجعة ما بتتبنيش أصلًا
+  const showDetailed = exam.showDetailedAnswers === true;
+  const studentLine = `👤 ${esc(session?.name || attempt.studentName || "")}${session?.code ? " — كود: " + esc(session.code) : ""}`;
+  let reviewHtml = "";
+  if (showDetailed) {
+    const videoUrl = (exam.solutionVideoUrl || "").trim();
+    const vid = youtubeVideoId(videoUrl);
+    const videoHtml = !videoUrl ? "" : `
+      <div class="review-item solution-video">
+        <div><strong>🍎 فيديو حل الامتحان</strong></div>
+        ${vid ? `<div class="video-embed"><iframe src="https://www.youtube-nocookie.com/embed/${esc(vid)}" title="فيديو حل الامتحان" loading="lazy" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div>` : ""}
+        <div><a href="${esc(videoUrl)}" target="_blank" rel="noopener">▶️ افتح فيديو الحل</a></div>
+        <div class="q-student">${studentLine}</div>
+      </div>`;
+    const review = questions.map((q, i) => {
+      const ans = attempt.answers?.[q.id];
+      if (q.type === "mcq") {
+        const ok = ans === q.correctIndex;
+        return `
+        <div class="review-item">
+          <div><strong>س${i + 1}:</strong> ${esc(q.text)}</div>
+          <div class="q-student">${studentLine}</div>
+          ${q.imageUrl ? `<img class="question-img" src="${esc(q.imageUrl)}" alt="صورة السؤال">` : ""}
+          <div>إجابتك: ${ans === undefined ? "(من غير إجابة)" : letters[ans] + ") " + esc(q.options[ans])}</div>
+          <div>الإجابة الصحيحة: ${letters[q.correctIndex]}) ${esc(q.options[q.correctIndex])}</div>
+          <div class="${ok ? "mark-ok" : "mark-bad"}">${ok ? "✅ صح" : "❌ غلط"} — ${ok ? q.marks : 0} من ${q.marks}</div>
+          ${q.solutionImageUrl ? `<div>🍎 الحل التفصيلي:</div><img class="question-img" src="${esc(q.solutionImageUrl)}" alt="صورة الحل">` : ""}
+        </div>`;
+      }
+      const grade = attempt.essayGrades?.[q.id];
       return `
       <div class="review-item">
-        <div><strong>س${i + 1}:</strong> ${esc(q.text)}</div>
+        <div><strong>س${i + 1} (مقالي):</strong> ${esc(q.text)}</div>
+        <div class="q-student">${studentLine}</div>
         ${q.imageUrl ? `<img class="question-img" src="${esc(q.imageUrl)}" alt="صورة السؤال">` : ""}
-        <div>إجابتك: ${ans === undefined ? "(من غير إجابة)" : letters[ans] + ") " + esc(q.options[ans])}</div>
-        <div>الإجابة الصحيحة: ${letters[q.correctIndex]}) ${esc(q.options[q.correctIndex])}</div>
-        <div class="${ok ? "mark-ok" : "mark-bad"}">${ok ? "✅ صح" : "❌ غلط"} — ${ok ? q.marks : 0} من ${q.marks}</div>
+        <div>إجابتك: ${esc(ans || "(من غير إجابة نصية)")}</div>
+        ${attempt.answerImages?.[q.id] ? `<img class="question-img" src="${esc(attempt.answerImages[q.id])}" alt="صورة حلك">` : ""}
+        <div class="${grade === undefined ? "mark-pending" : "mark-ok"}">${grade === undefined ? "⏳ مستني تصحيح المستر" : `الدرجة: ${grade} من ${q.marks}`}</div>
+        ${q.solutionImageUrl ? `<div>🍎 الحل التفصيلي:</div><img class="question-img" src="${esc(q.solutionImageUrl)}" alt="صورة الحل">` : ""}
       </div>`;
-    }
-    const grade = attempt.essayGrades?.[q.id];
-    return `
-    <div class="review-item">
-      <div><strong>س${i + 1} (مقالي):</strong> ${esc(q.text)}</div>
-      ${q.imageUrl ? `<img class="question-img" src="${esc(q.imageUrl)}" alt="صورة السؤال">` : ""}
-      <div>إجابتك: ${esc(ans || "(من غير إجابة نصية)")}</div>
-      ${attempt.answerImages?.[q.id] ? `<img class="question-img" src="${esc(attempt.answerImages[q.id])}" alt="صورة حلك">` : ""}
-      <div class="${grade === undefined ? "mark-pending" : "mark-ok"}">${grade === undefined ? "⏳ مستني تصحيح المستر" : `الدرجة: ${grade} من ${q.marks}`}</div>
-    </div>`;
-  }).join("");
+    }).join("");
+    reviewHtml = `<div id="detailedReview" class="review-list hidden">${videoHtml}${review}</div>`;
+  }
 
   const scoreVal = attempt.finalScore ?? attempt.mcqScore ?? 0;
   const pct = totalMarks ? (scoreVal / totalMarks) * 100 : 0;
@@ -1740,7 +1814,10 @@ async function showResult(attemptId) {
     <div class="score-pct">${pctTxt}%</div>
     ${comment ? `<p class="score-comment">${comment}</p>` : ""}
     <p class="hint">${isFinal ? "دي درجتك النهائية ✅" : "دي درجة الاختياري لحد دلوقتي — الدرجة النهائية هتظهر بعد تصحيح المقالي."}</p>
-    <div class="review-list">${review}</div>`;
+    ${reviewHtml}`;
+  const toggleBtn = $("toggleDetailedBtn");
+  toggleBtn.textContent = "عرض الإجابات التفصيلية 🍎";
+  toggleBtn.classList.toggle("hidden", !showDetailed);
   showScreen("resultScreen");
 }
 
