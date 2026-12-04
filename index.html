@@ -6,7 +6,7 @@
 <title>امتحانات التفاحة — المستر محمد رمضان</title>
 <meta name="description" content="منصة امتحانات المستر محمد رمضان (مستر فيزيا) لطلبة السنتر والمنصة">
 <link rel="icon" href="logo.jpg?v=3">
-<link rel="stylesheet" href="style.css?v=18">
+<link rel="stylesheet" href="style.css?v=19">
 </head>
 <body>
 
@@ -203,6 +203,18 @@
           <p id="addQuestionError" class="error-text hidden"></p>
         </div>
 
+        <div id="bulkImagesForm" class="sub-card">
+          <h4>رفع صور أسئلة بالجملة 🍎</h4>
+          <p class="hint">اختر صور الأسئلة مرة واحدة، وكل صورة هتتحول لسؤال لوحده بالترتيب. في الأسئلة الاختيارية الاختيارات بتتقرأ من الصورة نفسها، والطالب بيختار الحرف (أ/ب/ج/د).</p>
+          <label class="field"><span>🍎 صور الأسئلة (تقدر تختار أكتر من صورة مرة واحدة)</span><input id="bulkImagesFile" type="file" accept="image/*" multiple></label>
+          <p id="bulkImagesProgress" class="hint hidden"></p>
+          <p id="bulkImagesSummary" class="hint hidden"></p>
+          <div id="bulkImagesList" class="list"></div>
+          <button id="saveBulkImagesBtn" class="btn btn-primary hidden" type="button">حفظ كل الأسئلة 🍎</button>
+          <p id="bulkImagesError" class="error-text hidden"></p>
+          <p id="bulkImagesSaved" class="success-text hidden"></p>
+        </div>
+
         <div class="row">
           <button id="publishExamBtn" class="btn btn-green" type="button">نشر الامتحان</button>
           <button id="closeEditorBtn" class="btn btn-ghost" type="button">إغلاق المحرر</button>
@@ -345,6 +357,6 @@
   <p>امتحانات التفاحة — المستر محمد رمضان (مستر فيزيا)</p>
 </footer>
 
-<script type="module" src="app.js?v=18"></script>
+<script type="module" src="app.js?v=19"></script>
 </body>
 </html>

@@ -247,6 +247,12 @@ textarea { resize: vertical; }
 .option-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
 .option-row input[type="radio"] { width: 20px; height: 20px; accent-color: var(--leaf-green); flex-shrink: 0; }
 .q-preview { max-width: 100%; max-height: 220px; border-radius: 10px; margin-top: 8px; border: 1px solid var(--card-border); }
+.bulk-thumb { display: block; max-width: 100%; max-height: 140px; border-radius: 10px; margin: 8px 0; border: 1px solid var(--card-border); }
+.bulk-controls { display: flex; gap: 10px; flex-wrap: wrap; }
+.bulk-controls .field { flex: 1; min-width: 140px; margin-bottom: 8px; }
+.bulk-correct { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
+.bulk-letter { display: inline-flex; gap: 5px; align-items: center; font-size: 1rem; }
+.bulk-letter input[type="radio"] { width: 20px; height: 20px; accent-color: var(--leaf-green); }
 .question-img { max-width: 100%; border-radius: 10px; margin: 8px 0; border: 1px solid var(--card-border); }
 
 /* ---------- شاشة الامتحان ---------- */

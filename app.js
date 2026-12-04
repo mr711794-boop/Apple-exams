@@ -227,8 +227,10 @@ function bindEvents() {
   });
   $("qImageFile").addEventListener("change", previewQuestionImage);
   $("addQuestionBtn").addEventListener("click", addQuestion);
+  $("bulkImagesFile").addEventListener("change", handleBulkImagesSelection);
+  $("saveBulkImagesBtn").addEventListener("click", saveBulkImageQuestions);
   $("publishExamBtn").addEventListener("click", publishExam);
-  $("closeEditorBtn").addEventListener("click", () => { currentExamId = null; hide($("examEditor")); });
+  $("closeEditorBtn").addEventListener("click", () => { currentExamId = null; resetBulkImages(); hide($("examEditor")); });
 
   // النتائج والإعدادات
   $("resultsExam").addEventListener("change", renderResults);
@@ -659,6 +661,7 @@ async function openExamEditor(examId) {
   $("editExamStartAt").value = exam.startAt?.toDate
     ? new Date(exam.startAt.toDate().getTime() - exam.startAt.toDate().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
   cancelEditQuestion();
+  resetBulkImages();
   show($("examEditor"));
   await renderQuestions();
   $("examEditor").scrollIntoView({ behavior: "smooth" });
@@ -809,6 +812,176 @@ async function addQuestion() {
     [0, 1, 2, 3].forEach(i => { $("qOpt" + i).value = ""; });
   }
   await renderQuestions();
+}
+
+// ---------- رفع صور أسئلة بالجملة ----------
+// تصغير صورة ملف بنفس طريقة صورة السؤال الواحد (عرض أقصى 900 — JPEG بجودة 0.8)
+function shrinkImageFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("read"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("image"));
+      img.onload = () => {
+        const maxW = 900;
+        const scale = Math.min(1, maxW / img.width);
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL("image/jpeg", 0.8));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+const BULK_IMAGE_MAX = 900000;    // نفس حد حجم الصورة الواحدة في addQuestion
+const BULK_TOTAL_MAX = 25000000;  // حد الحجم الكلي لكل الصور مجتمعة (حروف base64)
+let bulkImageItems = [];          // { dataUrl, tooBig, failed, marks, type, correctIndex }
+
+function resetBulkImages() {
+  bulkImageItems = [];
+  const f = $("bulkImagesFile"); if (f) f.value = "";
+  hide($("bulkImagesError")); hide($("bulkImagesSaved")); hide($("bulkImagesProgress"));
+  renderBulkImagesList();
+}
+
+async function handleBulkImagesSelection() {
+  const err = $("bulkImagesError"); hide(err);
+  hide($("bulkImagesSaved"));
+  const files = Array.from($("bulkImagesFile").files || []);
+  bulkImageItems = [];
+  renderBulkImagesList();
+  if (!files.length) return;
+  const prog = $("bulkImagesProgress");
+  prog.textContent = `بيجهّز الصور... 0/${files.length}`;
+  show(prog);
+  for (let i = 0; i < files.length; i++) {
+    try {
+      const dataUrl = await shrinkImageFile(files[i]);
+      bulkImageItems.push({ dataUrl, tooBig: dataUrl.length > BULK_IMAGE_MAX, failed: false, marks: 1, type: "mcq", correctIndex: 0 });
+    } catch {
+      bulkImageItems.push({ dataUrl: "", tooBig: false, failed: true, marks: 1, type: "mcq", correctIndex: 0 });
+    }
+    prog.textContent = `بيجهّز الصور... ${i + 1}/${files.length}`;
+  }
+  hide(prog);
+  renderBulkImagesList();
+}
+
+function renderBulkImagesList() {
+  const list = $("bulkImagesList");
+  if (!list) return;
+  const letters = ["أ", "ب", "ج", "د"];
+  list.innerHTML = bulkImageItems.map((it, i) => `
+    <div class="list-item bulk-item">
+      <div class="item-main">
+        <span class="item-title">سؤال ${i + 1}</span>
+        ${it.failed
+          ? `<div class="error-text">⚠️ الصورة دي ما اتقرتش. امسحها وجرّب تاني.</div>`
+          : `<img class="bulk-thumb" src="${esc(it.dataUrl)}" alt="صورة السؤال ${i + 1}">`}
+        ${it.tooBig ? `<div class="error-text">⚠️ الصورة كبيرة أوي حتى بعد التصغير. امسحها واستخدم صورة أصغر.</div>` : ""}
+        <div class="bulk-controls">
+          <label class="field"><span>🍎 الدرجة</span><input type="number" class="bulk-marks" min="0.25" step="0.25" value="${it.marks}"></label>
+          <label class="field"><span>🍎 النوع</span>
+            <select class="bulk-type">
+              <option value="mcq"${it.type === "mcq" ? " selected" : ""}>اختياري (4 اختيارات)</option>
+              <option value="essay"${it.type === "essay" ? " selected" : ""}>مقالي</option>
+            </select>
+          </label>
+        </div>
+        <div class="bulk-correct" style="display:${it.type === "mcq" ? "" : "none"}">
+          <span class="hint">الإجابة الصحيحة:</span>
+          ${letters.map((L, j) => `<label class="bulk-letter"><input type="radio" name="bulkCorrect-${i}" value="${j}"${j === it.correctIndex ? " checked" : ""}> ${L}</label>`).join("")}
+        </div>
+      </div>
+      <div class="item-actions">
+        <button class="btn btn-danger btn-small" data-bulk-del="${i}" type="button">حذف</button>
+      </div>
+    </div>`).join("");
+  list.querySelectorAll("[data-bulk-del]").forEach(b =>
+    b.addEventListener("click", () => {
+      bulkImageItems.splice(parseInt(b.dataset.bulkDel, 10), 1);
+      renderBulkImagesList();
+    }));
+  list.querySelectorAll(".bulk-item").forEach((row, i) => {
+    row.querySelector(".bulk-marks").addEventListener("input", e => {
+      bulkImageItems[i].marks = parseFloat(e.target.value);
+    });
+    const sel = row.querySelector(".bulk-type");
+    const corr = row.querySelector(".bulk-correct");
+    sel.addEventListener("change", () => {
+      bulkImageItems[i].type = sel.value;
+      corr.style.display = sel.value === "mcq" ? "" : "none";
+    });
+    row.querySelectorAll(`input[name="bulkCorrect-${i}"]`).forEach(r =>
+      r.addEventListener("change", () => { bulkImageItems[i].correctIndex = parseInt(r.value, 10); }));
+  });
+  const has = bulkImageItems.length > 0;
+  $("saveBulkImagesBtn").classList.toggle("hidden", !has);
+  const summary = $("bulkImagesSummary");
+  if (has) {
+    const totalKB = Math.round(bulkImageItems.reduce((s, it) => s + it.dataUrl.length, 0) * 0.75 / 1024);
+    summary.textContent = `عدد الأسئلة الجاهزة: ${bulkImageItems.length} — الحجم الكلي للصور تقريبًا: ${totalKB} كيلوبايت. راجع الدرجة والنوع والإجابة الصحيحة لكل سؤال وبعدين احفظ.`;
+    show(summary);
+  } else hide(summary);
+}
+
+async function saveBulkImageQuestions() {
+  const err = $("bulkImagesError"); hide(err);
+  hide($("bulkImagesSaved"));
+  if (!currentExamId) return;
+  const examId = currentExamId;
+  if (!bulkImageItems.length) { err.textContent = "اختار صور الأسئلة الأول."; show(err); return; }
+
+  const badMarks = bulkImageItems.findIndex(it => !it.marks || it.marks <= 0);
+  if (badMarks >= 0) { err.textContent = `حدد درجة صحيحة للسؤال رقم ${badMarks + 1}.`; show(err); return; }
+  const badImg = bulkImageItems.findIndex(it => it.failed || !it.dataUrl);
+  if (badImg >= 0) { err.textContent = `الصورة رقم ${badImg + 1} ما اتقرتش. امسحها من القائمة وجرّب تاني.`; show(err); return; }
+  const bigImg = bulkImageItems.findIndex(it => it.tooBig);
+  if (bigImg >= 0) { err.textContent = `الصورة رقم ${bigImg + 1} كبيرة أوي حتى بعد التصغير. امسحها واستخدم صورة أصغر.`; show(err); return; }
+  const totalLen = bulkImageItems.reduce((s, it) => s + it.dataUrl.length, 0);
+  if (totalLen > BULK_TOTAL_MAX) { err.textContent = "الحجم الكلي للصور كبير أوي. قسّمهم على دفعتين أو استخدم صور أصغر."; show(err); return; }
+
+  const btn = $("saveBulkImagesBtn");
+  btn.disabled = true;
+  const prog = $("bulkImagesProgress");
+  show(prog);
+  let saved = 0;
+  try {
+    const existing = await getQuestions(examId);
+    let order = existing.length;
+    for (const it of bulkImageItems) {
+      prog.textContent = `بيتحفظ... ${saved + 1}/${bulkImageItems.length}`;
+      const data = { examId, type: it.type, text: "", imageUrl: it.dataUrl, marks: it.marks, createdAt: serverTimestamp(), order: order++ };
+      if (it.type === "mcq") {
+        // الاختيارات مكتوبة في الصورة نفسها، فالطالب بيختار الحرف
+        data.options = ["أ", "ب", "ج", "د"];
+        data.correctIndex = it.correctIndex;
+      }
+      await addDoc(collection(db, "questions"), data);
+      saved++;
+    }
+    bulkImageItems = [];
+    $("bulkImagesFile").value = "";
+    renderBulkImagesList();
+    $("bulkImagesSaved").textContent = `اتحفظ ${saved} سؤال ✅`;
+    show($("bulkImagesSaved"));
+    await renderQuestions();
+  } catch (e) {
+    // شيل اللي اتحفظ فعلًا عشان ما يتكررش، وسيب الباقي في القائمة
+    bulkImageItems.splice(0, saved);
+    renderBulkImagesList();
+    err.textContent = `اتحفظ ${saved} سؤال وبعدين حصلت مشكلة: ${e?.message || e}. الباقي لسه في القائمة، جرّب تحفظ تاني.`;
+    show(err);
+    await renderQuestions();
+  } finally {
+    hide(prog);
+    btn.disabled = false;
+  }
 }
 
 async function publishExam() {
