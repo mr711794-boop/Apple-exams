@@ -275,6 +275,7 @@ textarea { resize: vertical; }
   font-variant-numeric: tabular-nums;
 }
 .timer.low { color: var(--apple-red); }
+.timer-toggle { display: block; margin: 4px auto 0; }
 .exam-questions { display: flex; flex-direction: column; gap: 14px; }
 .exam-q {
   background: var(--card);

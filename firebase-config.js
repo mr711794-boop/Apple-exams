@@ -22,6 +22,10 @@ export const FIREBASE_CONFIG = {
   appId: "1:68023222745:web:fa6903bd4b8174c4d419c8"
 };
 
+// المفتاح العام لإشعارات الموبايل (Web Push / VAPID) — ده مفتاح عام آمن يظهر في الكود،
+// والمفتاح الخاص المقابل محفوظ برّه الموقع عند مرسل الإشعارات بس.
+export const VAPID_PUBLIC_KEY = "BHS8071TY2J9dL0x8E1RGYyJBBxaz4dDlQOWD14SnEEbFrxZqxs56GA40s6lXKTl3bmmAkGH8_BN2la_0Pmah9o";
+
 // هل الإعدادات اتملت؟ (الموقع بيستخدمها عشان يعرض رسالة تنبيه لو فاضية)
 export function isFirebaseConfigured() {
   return Boolean(FIREBASE_CONFIG.apiKey && FIREBASE_CONFIG.projectId);

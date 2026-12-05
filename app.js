@@ -2,7 +2,7 @@
 // امتحانات التفاحة — منطق الموقع
 // Firebase Firestore (modular SDK v10 عبر CDN)
 // ============================================================
-import { FIREBASE_CONFIG, isFirebaseConfigured } from "./firebase-config.js";
+import { FIREBASE_CONFIG, isFirebaseConfigured, VAPID_PUBLIC_KEY } from "./firebase-config.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
 import {
   getFirestore, collection, doc, getDoc, getDocs, addDoc, setDoc,
@@ -124,6 +124,82 @@ async function notifyStudentAndParent(student, type, message, uid = null) {
   await addNotification("parent", student.id, student.name, type, message, uid);
 }
 
+// ---------------- إشعارات الموبايل (Web Push) ----------------
+function urlBase64ToUint8Array(base64String) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const rawData = atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; i++) outputArray[i] = rawData.charCodeAt(i);
+  return outputArray;
+}
+
+function pushSupported() {
+  return "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+}
+
+async function savePushSubscription(docId, classId, subscription) {
+  const json = subscription.toJSON();
+  await setDoc(doc(db, "pushSubscriptions", docId), {
+    studentId: docId === "teacher" ? null : docId,
+    classId: classId || null,
+    endpoint: json.endpoint,
+    keys: { p256dh: json.keys?.p256dh || "", auth: json.keys?.auth || "" },
+    updatedAt: serverTimestamp()
+  });
+}
+
+async function enablePush(docId, classId, btn, statusEl) {
+  const setStatus = (t) => { if (statusEl) statusEl.textContent = t; };
+  if (!pushSupported()) {
+    setStatus("المتصفح ده مش بيدعم الإشعارات. على آيفون: ضيف الموقع للشاشة الرئيسية الأول وبعدين فعّلها من هناك.");
+    return;
+  }
+  try {
+    if (btn) btn.disabled = true;
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted") {
+      setStatus("الإشعارات مرفوضة. فعّلها من إعدادات المتصفح (أيقونة القفل جنب العنوان ← الإشعارات ← سماح) وبعدين دوس تاني.");
+      return;
+    }
+    const reg = await navigator.serviceWorker.register("sw.js");
+    await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
+      });
+    }
+    await savePushSubscription(docId, classId, sub);
+    if (btn) btn.textContent = "الإشعارات مفعّلة ✅";
+    setStatus("تمام، الإشعارات شغالة على الجهاز ده ✅");
+  } catch (e) {
+    setStatus("حصلت مشكلة في تفعيل الإشعارات: " + (e?.message || e));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function refreshPushButton(btn, statusEl, docId, classId) {
+  if (!btn) return;
+  if (!pushSupported()) { btn.textContent = "تفعيل الإشعارات 🔔"; return; }
+  try {
+    if (Notification.permission === "granted") {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = reg ? await reg.pushManager.getSubscription() : null;
+      if (sub) {
+        btn.textContent = "الإشعارات مفعّلة ✅";
+        if (statusEl) statusEl.textContent = "الإشعارات شغالة على الجهاز ده ✅";
+        // إعادة حفظ الاشتراك بهدوء عشان يفضل مربوط بالحساب الحالي
+        try { await savePushSubscription(docId, classId, sub); } catch { /* تجاهل */ }
+        return;
+      }
+    }
+  } catch { /* تجاهل */ }
+  btn.textContent = "تفعيل الإشعارات 🔔";
+}
+
 function authErrorText(e) {
   const c = e?.code || "";
   if (c.includes("invalid-credential") || c.includes("wrong-password") || c.includes("user-not-found"))
@@ -203,6 +279,8 @@ function bindEvents() {
   $("studentCode").addEventListener("keydown", e => { if (e.key === "Enter") studentLogin(); });
   $("studentName").addEventListener("keydown", e => { if (e.key === "Enter") studentLogin(); });
   $("logoutBtn").addEventListener("click", logout);
+  $("studentPushBtn").addEventListener("click", () => enablePush(session.studentId, session.classId, $("studentPushBtn"), $("studentPushStatus")));
+  $("teacherPushBtn").addEventListener("click", () => enablePush("teacher", null, $("teacherPushBtn"), $("teacherPushStatus")));
 
   // تبويبات المدرس
   document.querySelectorAll("#teacherTabs .tab").forEach(tab => {
@@ -231,6 +309,8 @@ function bindEvents() {
   $("bulkImagesFile").addEventListener("change", handleBulkImagesSelection);
   $("saveBulkImagesBtn").addEventListener("click", saveBulkImageQuestions);
   $("publishExamBtn").addEventListener("click", publishExam);
+  $("unpublishExamBtn").addEventListener("click", () => unpublishExam());
+  $("editExamClass").addEventListener("change", () => renderAllowedStudents($("editExamClass").value));
   $("closeEditorBtn").addEventListener("click", () => { currentExamId = null; resetBulkImages(); hide($("examEditor")); });
 
   // النتائج والإعدادات
@@ -240,6 +320,7 @@ function bindEvents() {
 
   // الامتحان عند الطالب
   $("submitExamBtn").addEventListener("click", () => submitExam(false));
+  $("timerToggleBtn").addEventListener("click", toggleTimerVisibility);
   $("calcToggle").addEventListener("click", () => $("calcPanel").classList.toggle("hidden"));
   document.querySelectorAll("[data-k]").forEach(b =>
     b.addEventListener("click", () => calcKey(b.dataset.k, b)));
@@ -350,6 +431,7 @@ async function logout() {
 async function enterTeacher() {
   showScreen("teacherScreen");
   await Promise.all([renderClasses(), renderExams(), loadSettings(), updateGradingBadge()]);
+  refreshPushButton($("teacherPushBtn"), $("teacherPushStatus"), "teacher", null);
   switchTab("classesTab");
 }
 
@@ -632,11 +714,14 @@ async function renderExams() {
       </div>
       <div class="item-actions">
         <button class="btn btn-primary btn-small" data-edit-exam="${e.id}" type="button">${e.status === "published" ? "عرض الأسئلة" : "الأسئلة والنشر"}</button>
+        ${e.status === "published" ? `<button class="btn btn-danger btn-small" data-unpublish-exam="${e.id}" type="button">غلق الامتحان 🍎</button>` : ""}
         <button class="btn btn-danger btn-small" data-del-exam="${e.id}" type="button">حذف</button>
       </div>
     </div>`).join("");
   $("examsList").querySelectorAll("[data-edit-exam]").forEach(b =>
     b.addEventListener("click", () => openExamEditor(b.dataset.editExam)));
+  $("examsList").querySelectorAll("[data-unpublish-exam]").forEach(b =>
+    b.addEventListener("click", () => unpublishExam(b.dataset.unpublishExam)));
   $("examsList").querySelectorAll("[data-del-exam]").forEach(b =>
     b.addEventListener("click", async () => {
       if (!confirm("حذف الامتحان ده وأسئلته؟")) return;
@@ -663,6 +748,7 @@ async function openExamEditor(examId) {
     : "الامتحان مسودة — ضيف الأسئلة وبعدين انشره.";
   $("questionForm").style.display = "";
   $("publishExamBtn").style.display = exam.status === "published" ? "none" : "";
+  $("unpublishExamBtn").style.display = exam.status === "published" ? "" : "none";
   const classes = await getClasses();
   $("editExamClass").innerHTML = classes.map(c =>
     `<option value="${c.id}"${c.id === exam.classId ? " selected" : ""}>${esc(c.name)}</option>`).join("");
@@ -672,6 +758,8 @@ async function openExamEditor(examId) {
     ? new Date(exam.startAt.toDate().getTime() - exam.startAt.toDate().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
   $("editExamShowDetailed").checked = exam.showDetailedAnswers === true;
   $("editExamSolutionVideoUrl").value = exam.solutionVideoUrl || "";
+  allowedStudentSelection = new Set(Array.isArray(exam.allowedStudentIds) ? exam.allowedStudentIds : []);
+  await renderAllowedStudents(exam.classId);
   cancelEditQuestion();
   resetBulkImages();
   show($("examEditor"));
@@ -693,13 +781,64 @@ async function saveExamEdit() {
   if (solutionVideoUrl && !/^https?:\/\//i.test(solutionVideoUrl)) {
     err.textContent = "رابط فيديو الحل لازم يبدأ بـ https:// — أو سيبه فاضي."; show(err); return;
   }
+  // النشر لطلبة معينين: بنفلتر الاختيارات على طلبة الصف المختار فعلًا (فاضية = كل الصف)
+  const classStudentsSnap = await getDocs(query(collection(db, "students"), where("classId", "==", classId)));
+  const classStudentIds = new Set(classStudentsSnap.docs.map(d => d.id));
+  const allowedStudentIds = [...allowedStudentSelection].filter(id => classStudentIds.has(id));
   await updateDoc(doc(db, "exams", currentExamId), {
     title, classId, durationMin, startAt: startVal ? new Date(startVal) : null,
     showDetailedAnswers: $("editExamShowDetailed").checked === true,
-    solutionVideoUrl
+    solutionVideoUrl, allowedStudentIds
   });
   await renderExams();
   await openExamEditor(currentExamId);
+}
+
+// ---------- غلق الامتحان + النشر لطلبة معينين ----------
+let allowedStudentSelection = new Set(); // اختيارات المدرس الحالية في المحرر (studentIds)
+let allowedListStudentIds = [];          // طلبة الصف المعروضين في القائمة حاليًا
+
+async function unpublishExam(examId) {
+  const id = examId || currentExamId;
+  if (!id) return;
+  if (!confirm("الطلبة مش هيشوفوا الامتحان بعد كده. المحاولات اللي اتسلمت هتفضل موجودة بنتايجها. متأكد؟")) return;
+  await updateDoc(doc(db, "exams", id), { status: "draft" });
+  await renderExams();
+  if (currentExamId === id) await openExamEditor(id);
+}
+
+async function renderAllowedStudents(classId) {
+  const box = $("allowedStudentsList");
+  if (!box || !classId) { allowedListStudentIds = []; return; }
+  const snap = await getDocs(query(collection(db, "students"), where("classId", "==", classId)));
+  const students = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => (a.name || "").localeCompare(b.name || "", "ar"));
+  allowedListStudentIds = students.map(s => s.id);
+  box.innerHTML = students.length ? students.map(s => `
+    <label class="check-field"><input type="checkbox" data-allowed-student="${s.id}"${allowedStudentSelection.has(s.id) ? " checked" : ""}> <span>${esc(s.name)}</span></label>`).join("")
+    : `<p class="hint">مفيش طلبة مسجلين في الصف ده لسه.</p>`;
+  box.querySelectorAll("[data-allowed-student]").forEach(cb =>
+    cb.addEventListener("change", () => {
+      if (cb.checked) allowedStudentSelection.add(cb.dataset.allowedStudent);
+      else allowedStudentSelection.delete(cb.dataset.allowedStudent);
+      updateAllowedStudentsHint();
+    }));
+  updateAllowedStudentsHint();
+}
+
+function updateAllowedStudentsHint() {
+  const n = [...allowedStudentSelection].filter(id => allowedListStudentIds.includes(id)).length;
+  $("allowedStudentsHint").textContent = n === 0
+    ? "سيبها فاضية = الامتحان متاح لكل طلبة الصف."
+    : `الامتحان هيبقى متاح لـ ${n} طالب بس من الصف.`;
+}
+
+// هل الامتحان ظاهر/متاح للطالب ده؟ (منشور + مفيش قائمة مقيدة أو الطالب فيها)
+function examVisibleToStudent(exam, studentId) {
+  if (!exam || exam.status !== "published") return false;
+  const allowed = exam.allowedStudentIds;
+  if (!Array.isArray(allowed) || allowed.length === 0) return true;
+  return allowed.includes(studentId);
 }
 
 async function getQuestions(examId) {
@@ -1041,9 +1180,21 @@ async function publishExam() {
   const exam = examSnap.data();
   await updateDoc(doc(db, "exams", currentExamId), { status: "published", publishedAt: serverTimestamp() });
 
-  // إشعارات لطلبة الصف وأولياء أمورهم
+  // طابور إشعارات الموبايل: امتحان جديد اتنشر (بيقراه مرسل الإشعارات)
+  const restrictedTo = Array.isArray(exam.allowedStudentIds) && exam.allowedStudentIds.length ? exam.allowedStudentIds : null;
+  try {
+    const queueDoc = {
+      type: "exam_published", examId: currentExamId, classId: exam.classId,
+      examTitle: exam.title, sent: false, createdAt: serverTimestamp()
+    };
+    if (restrictedTo) queueDoc.allowedStudentIds = restrictedTo;
+    await addDoc(collection(db, "notifyQueue"), queueDoc);
+  } catch { /* تجاهل */ }
+
+  // إشعارات لطلبة الصف وأولياء أمورهم (اللي الامتحان متاح لهم بس لو فيه تقييد)
   const studentsSnap = await getDocs(query(collection(db, "students"), where("classId", "==", exam.classId)));
   for (const d of studentsSnap.docs) {
+    if (restrictedTo && !restrictedTo.includes(d.id)) continue;
     const s = { id: d.id, ...d.data() };
     let uid = null;
     try {
@@ -1199,6 +1350,14 @@ async function gradeEssay(attempt, question, val, questionsOpt) {
       await notifyStudentAndParent(s, "grade_approved",
         `درجة «${s.name}» في امتحان «${examSnap.data().title}»: ${finalScore} من ${totalMarks}.`,
         attempt.uid || null);
+      // طابور إشعارات الموبايل: الدرجة ظهرت (بيقراه مرسل الإشعارات)
+      try {
+        await addDoc(collection(db, "notifyQueue"), {
+          type: "grade", studentId: attempt.studentId,
+          examTitle: examSnap.data().title, finalScore, totalMarks,
+          sent: false, createdAt: serverTimestamp()
+        });
+      } catch { /* تجاهل */ }
     }
   }
 }
@@ -1324,6 +1483,7 @@ async function enterStudent() {
 
   await renderStudentExams();
   await renderStudentNotifications();
+  refreshPushButton($("studentPushBtn"), $("studentPushStatus"), session.studentId, session.classId);
 }
 
 async function renderStudentExams() {
@@ -1333,7 +1493,7 @@ async function renderStudentExams() {
   ]);
   const attempts = attemptsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
   const now = new Date();
-  const mine = exams.filter(e => e.classId === session.classId && e.status === "published");
+  const mine = exams.filter(e => e.classId === session.classId && examVisibleToStudent(e, session.studentId));
 
   $("studentExamsList").innerHTML = mine.map(e => {
     const attempt = attempts.find(a => a.examId === e.id && a.status !== "reset");
@@ -1387,6 +1547,7 @@ async function startExam(examId) {
   const examSnap = await getDoc(doc(db, "exams", examId));
   if (!examSnap.exists()) { showError("الامتحان مش موجود."); return; }
   const exam = examSnap.data();
+  if (!examVisibleToStudent(exam, session.studentId)) { showError("الامتحان ده مش متاح ليك."); return; }
   const questions = await getQuestions(examId);
   if (questions.length === 0) { showError("الامتحان ده لسه مفيهوش أسئلة."); return; }
 
@@ -1422,6 +1583,7 @@ async function startExam(examId) {
     wm.innerHTML = Array(12).fill(`<span>${esc(label)}</span>`).join("");
   }
 
+  applyTimerVisibility();
   tickTimer();
   examRun.timerId = setInterval(tickTimer, 1000);
 }
@@ -1450,6 +1612,27 @@ function tickTimer() {
   timerEl.textContent = `${mm}:${ss}`;
   timerEl.classList.toggle("low", totalSec <= 60);
   if (remain <= 0) submitExam(true);
+}
+
+// إخفاء/إظهار المؤقت أثناء الامتحان — العدّ نفسه شغال دايمًا، ده إخفاء عرض بس
+let timerHiddenFallback = false;
+function isTimerHidden() {
+  try { return localStorage.getItem("hideExamTimer") === "1"; } catch { return timerHiddenFallback; }
+}
+function setTimerHidden(v) {
+  timerHiddenFallback = v;
+  try { localStorage.setItem("hideExamTimer", v ? "1" : "0"); } catch { /* تجاهل */ }
+}
+function applyTimerVisibility() {
+  const hidden = isTimerHidden();
+  const el = $("examTimer");
+  if (el) el.classList.toggle("hidden", hidden);
+  const btn = $("timerToggleBtn");
+  if (btn) btn.textContent = hidden ? "إظهار المؤقت" : "إخفاء المؤقت";
+}
+function toggleTimerVisibility() {
+  setTimerHidden(!isTimerHidden());
+  applyTimerVisibility();
 }
 
 function renderExamQuestions() {
@@ -1799,6 +1982,17 @@ async function submitExam(auto) {
         `«${session.name}» سلّم امتحان «${exam.title}».${pendingEssays > 0 ? " الدرجة النهائية هتظهر بعد تصحيح الأسئلة المقالية." : ` الدرجة: ${finalScore} من ${totalMarks}.`}`,
         auth.currentUser?.uid || session.uid || null);
     } catch { /* التسليم نجح — الإشعار مش شرط */ }
+
+    // طابور إشعارات الموبايل: الدرجة ظهرت (تصحيح تلقائي كامل عند التسليم)
+    if (allEssaysGraded) {
+      try {
+        await addDoc(collection(db, "notifyQueue"), {
+          type: "grade", studentId: session.studentId,
+          examTitle: exam.title, finalScore, totalMarks,
+          sent: false, createdAt: serverTimestamp()
+        });
+      } catch { /* تجاهل */ }
+    }
 
     stopExamRun();
     await showResult(ref.id);

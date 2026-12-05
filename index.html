@@ -6,7 +6,7 @@
 <title>امتحانات التفاحة — المستر محمد رمضان</title>
 <meta name="description" content="منصة امتحانات المستر محمد رمضان (مستر فيزيا) لطلبة السنتر والمنصة">
 <link rel="icon" href="logo.jpg?v=3">
-<link rel="stylesheet" href="style.css?v=23">
+<link rel="stylesheet" href="style.css?v=26">
 </head>
 <body>
 
@@ -172,6 +172,9 @@
           </div>
           <label class="check-field"><input id="editExamShowDetailed" type="checkbox"> <span>🍎 عرض الإجابات التفصيلية للطلبة بعد التسليم</span></label>
           <p class="hint">مقفولة افتراضيًا. الطالب مش هيشوف الإجابات التفصيلية ولا صور الحلول ولا فيديو الحل إلا لما تفعّلها أنت من هنا وتحفظ التعديل.</p>
+          <h4>النشر لطلبة معينين 🍎</h4>
+          <p id="allowedStudentsHint" class="hint">سيبها فاضية = الامتحان متاح لكل طلبة الصف.</p>
+          <div id="allowedStudentsList"></div>
           <button id="saveExamEditBtn" class="btn btn-primary" type="button">حفظ التعديل</button>
           <p id="editExamError" class="error-text hidden"></p>
         </div>
@@ -223,6 +226,7 @@
 
         <div class="row">
           <button id="publishExamBtn" class="btn btn-green" type="button">نشر الامتحان</button>
+          <button id="unpublishExamBtn" class="btn btn-danger" type="button" style="display:none">غلق الامتحان 🍎</button>
           <button id="closeEditorBtn" class="btn btn-ghost" type="button">إغلاق المحرر</button>
         </div>
         <p id="publishError" class="error-text hidden"></p>
@@ -268,6 +272,12 @@
         <h3>حساب المدرس</h3>
         <p class="hint">دخول المدرس بقى بالإيميل وكلمة السر (Firebase Auth). تغيير كلمة السر بيتم من Firebase Console ← Authentication ← Users.</p>
       </div>
+      <div class="card">
+        <h3>إشعارات الموبايل</h3>
+        <p class="hint">فعّل الإشعارات على موبايلك عشان يوصلك تنبيه أول ما إجابة مقالية تستنى تصحيحك. على آيفون: ضيف الموقع للشاشة الرئيسية الأول.</p>
+        <button id="teacherPushBtn" class="btn btn-primary" type="button">تفعيل الإشعارات 🔔</button>
+        <p id="teacherPushStatus" class="hint"></p>
+      </div>
     </div>
   </section>
 
@@ -276,6 +286,11 @@
     <div class="card">
       <h2 id="studentWelcome">أهلاً بيك</h2>
       <a id="platformLink" class="platform-link hidden" href="#" target="_blank" rel="noopener">🔗 منصتي التعليمية</a>
+      <div class="row" style="margin:8px 0">
+        <button id="studentPushBtn" class="btn btn-primary btn-small" type="button">تفعيل الإشعارات 🔔</button>
+        <span id="studentPushStatus" class="hint"></span>
+      </div>
+      <p class="hint">فعّل الإشعارات عشان يوصلك تنبيه قبل الامتحان ولما درجتك تظهر. على آيفون: ضيف الموقع للشاشة الرئيسية الأول.</p>
       <h3>امتحاناتي</h3>
       <div id="studentExamsList" class="list"></div>
     </div>
@@ -295,6 +310,7 @@
       <div class="timer-box">
         <span class="timer-label">الوقت المتبقي</span>
         <span id="examTimer" class="timer">--:--</span>
+        <button id="timerToggleBtn" class="btn btn-ghost btn-small timer-toggle" type="button">إخفاء المؤقت</button>
       </div>
     </div>
     <div id="violationsWarn" class="alert alert-warn hidden"></div>
@@ -361,9 +377,9 @@
 </main>
 
 <footer class="footer">
-  <p>امتحانات التفاحة — المستر محمد رمضان (مستر فيزيا) — <span class="version-stamp">v23</span></p>
+  <p>امتحانات التفاحة — المستر محمد رمضان (مستر فيزيا) — <span class="version-stamp">v26</span></p>
 </footer>
 
-<script type="module" src="app.js?v=23"></script>
+<script type="module" src="app.js?v=26"></script>
 </body>
 </html>
