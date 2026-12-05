@@ -1058,70 +1058,121 @@ async function publishExam() {
 }
 
 // ---------- تصحيح المقالي ----------
+let gradingPending = null;              // قائمة التصحيح الحالية في الذاكرة (اعتماد الدرجة بيحدّثها محليًا من غير إعادة تحميل)
+let gradingQuestionsByExam = new Map(); // كاش أسئلة كل امتحان (تتجاب مرة واحدة مش لكل محاولة)
+let gradingStudentNames = new Map();    // studentId -> الاسم (للعرض المحلي)
+let gradingExamTitles = new Map();      // examId -> العنوان (للعرض المحلي)
+
+function attemptTimeMs(a) {
+  const t = a.submittedAt;
+  if (!t) return 0;
+  if (typeof t.toMillis === "function") return t.toMillis();
+  if (typeof t.seconds === "number") return t.seconds * 1000;
+  const d = new Date(t);
+  return isNaN(d) ? 0 : d.getTime();
+}
+
 async function getPendingEssays() {
   const snap = await getDocs(collection(db, "attempts"));
   const attempts = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-  const pending = [];
+  gradingQuestionsByExam = new Map();
+  const byKey = new Map(); // studentId|examId|questionId -> {attempt, question} (الأحدث بس — بيخفي المحاولات المكررة القديمة)
   for (const a of attempts) {
     if (a.status === "reset") continue;
-    const questions = await getQuestions(a.examId);
-    const essays = questions.filter(q => q.type === "essay");
+    if (!gradingQuestionsByExam.has(a.examId)) {
+      gradingQuestionsByExam.set(a.examId, await getQuestions(a.examId));
+    }
+    const essays = gradingQuestionsByExam.get(a.examId).filter(q => q.type === "essay");
     for (const q of essays) {
-      if (a.essayGrades?.[q.id] === undefined) pending.push({ attempt: a, question: q });
+      if (a.essayGrades?.[q.id] !== undefined) continue;
+      const key = `${a.studentId}|${a.examId}|${q.id}`;
+      const prev = byKey.get(key);
+      if (!prev || attemptTimeMs(a) >= attemptTimeMs(prev.attempt)) byKey.set(key, { attempt: a, question: q });
     }
   }
-  return pending;
+  return [...byKey.values()];
+}
+
+function paintGradingBadge(count) {
+  const badge = $("gradingBadge");
+  badge.textContent = count;
+  badge.classList.toggle("hidden", count === 0);
 }
 
 async function updateGradingBadge() {
   const pending = await getPendingEssays();
-  const badge = $("gradingBadge");
-  badge.textContent = pending.length;
-  badge.classList.toggle("hidden", pending.length === 0);
+  paintGradingBadge(pending.length);
 }
 
 async function renderGradingQueue() {
-  const pending = await getPendingEssays();
-  const list = $("gradingList");
-  if (pending.length === 0) { list.innerHTML = `<p class="hint">مفيش إجابات مقالية مستنية تصحيح. 🎉</p>`; return; }
+  gradingPending = await getPendingEssays();
   const studentsSnap = await getDocs(collection(db, "students"));
-  const studentName = (id) => studentsSnap.docs.find(d => d.id === id)?.data().name || "—";
+  gradingStudentNames = new Map(studentsSnap.docs.map(d => [d.id, d.data().name || "—"]));
   const exams = await getExams();
-  const examTitle = (id) => exams.find(e => e.id === id)?.title || "—";
+  gradingExamTitles = new Map(exams.map(e => [e.id, e.title || "—"]));
+  paintGradingQueue();
+}
 
-  list.innerHTML = pending.map((p, i) => `
+// العرض من البيانات المحلية بس (من غير أي تحميل من Firestore) — متجمع حسب الامتحان + السؤال
+function paintGradingQueue() {
+  const list = $("gradingList");
+  const pending = gradingPending || [];
+  if (pending.length === 0) { list.innerHTML = `<p class="hint">مفيش إجابات مقالية مستنية تصحيح. 🎉</p>`; return; }
+
+  const groups = new Map(); // examId|questionId -> {examId, question, items}
+  for (const p of pending) {
+    const key = `${p.attempt.examId}|${p.question.id}`;
+    if (!groups.has(key)) groups.set(key, { examId: p.attempt.examId, question: p.question, items: [] });
+    groups.get(key).items.push(p);
+  }
+
+  list.innerHTML = [...groups.values()].map(g => `
     <div class="list-item">
       <div class="item-main">
-        <span class="item-title">${esc(studentName(p.attempt.studentId))}</span>
-        <div class="item-sub">الامتحان: ${esc(examTitle(p.attempt.examId))}</div>
-        <div><strong>السؤال:</strong> ${esc(p.question.text)} (${p.question.marks} درجة)</div>
-        ${p.question.imageUrl ? `<img class="question-img" src="${esc(p.question.imageUrl)}" alt="صورة السؤال">` : ""}
-        <div><strong>إجابة الطالب:</strong> ${esc(p.attempt.answers?.[p.question.id] || "(من غير إجابة نصية)")}</div>
-        ${p.attempt.answerImages?.[p.question.id] ? `<img class="question-img" src="${esc(p.attempt.answerImages[p.question.id])}" alt="صورة حل الطالب">` : ""}
-        <div class="row" style="margin-top:8px">
-          <input type="number" min="0" max="${p.question.marks}" step="0.25" id="grade-${i}" placeholder="الدرجة من ${p.question.marks}" style="max-width:160px">
-          <button class="btn btn-green btn-small" data-grade="${i}" type="button">اعتماد الدرجة</button>
-        </div>
+        <span class="item-title">${esc(gradingExamTitles.get(g.examId) || "—")}</span>
+        <div><strong>السؤال:</strong> ${esc(g.question.text)} (${g.question.marks} درجة)</div>
+        ${g.question.imageUrl ? `<img class="question-img" src="${esc(g.question.imageUrl)}" alt="صورة السؤال">` : ""}
+        ${g.items.map(p => `
+        <div style="border-top:1px solid var(--card-border); margin-top:10px; padding-top:8px">
+          <span class="item-title">${esc(gradingStudentNames.get(p.attempt.studentId) || "—")}</span>
+          <div><strong>إجابة الطالب:</strong> ${esc(p.attempt.answers?.[p.question.id] || "(من غير إجابة نصية)")}</div>
+          ${p.attempt.answerImages?.[p.question.id] ? `<img class="question-img" src="${esc(p.attempt.answerImages[p.question.id])}" alt="صورة حل الطالب">` : ""}
+          <div class="row" style="margin-top:8px">
+            <input type="number" min="0" max="${p.question.marks}" step="0.25" id="grade-${p.attempt.id}-${p.question.id}" placeholder="الدرجة من ${p.question.marks}" style="max-width:160px">
+            <button class="btn btn-green btn-small" data-grade-attempt="${p.attempt.id}" data-grade-question="${p.question.id}" type="button">اعتماد الدرجة</button>
+          </div>
+        </div>`).join("")}
       </div>
     </div>`).join("");
 
-  list.querySelectorAll("[data-grade]").forEach(btn =>
+  list.querySelectorAll("[data-grade-attempt]").forEach(btn =>
     btn.addEventListener("click", async () => {
-      const i = parseInt(btn.dataset.grade, 10);
-      const p = pending[i];
-      const val = parseFloat($("grade-" + i).value);
+      const attemptId = btn.dataset.gradeAttempt;
+      const questionId = btn.dataset.gradeQuestion;
+      const idx = gradingPending.findIndex(p => p.attempt.id === attemptId && p.question.id === questionId);
+      if (idx < 0) return;
+      const p = gradingPending[idx];
+      const val = parseFloat($(`grade-${attemptId}-${questionId}`).value);
       if (isNaN(val) || val < 0 || val > p.question.marks) {
         alert("اكتب درجة صحيحة بين 0 و " + p.question.marks); return;
       }
-      await gradeEssay(p.attempt, p.question, val);
-      await renderGradingQueue();
-      await updateGradingBadge();
+      btn.disabled = true;
+      try {
+        await gradeEssay(p.attempt, p.question, val, gradingQuestionsByExam.get(p.attempt.examId));
+        p.attempt.essayGrades = { ...(p.attempt.essayGrades || {}), [questionId]: val };
+        gradingPending.splice(idx, 1);
+        paintGradingQueue();
+        paintGradingBadge(gradingPending.length);
+      } catch (e) {
+        btn.disabled = false;
+        alert("حصلت مشكلة أثناء اعتماد الدرجة: " + e.message);
+      }
     }));
 }
 
-async function gradeEssay(attempt, question, val) {
+async function gradeEssay(attempt, question, val, questionsOpt) {
   const essayGrades = { ...(attempt.essayGrades || {}), [question.id]: val };
-  const questions = await getQuestions(attempt.examId);
+  const questions = questionsOpt || await getQuestions(attempt.examId);
   const essays = questions.filter(q => q.type === "essay");
   const allGraded = essays.every(q => essayGrades[q.id] !== undefined);
   const essayScore = essays.reduce((sum, q) => sum + (essayGrades[q.id] || 0), 0);
@@ -1680,11 +1731,22 @@ async function submitExam(auto) {
   }
   const totalMarks = questions.reduce((s, q) => s + q.marks, 0);
 
+  let attemptId = null; // بيتملى بعد ما مستند المحاولة يتعمل فعلًا في Firestore
   try {
     const answerImages = examRun.answerImages || {};
     if (JSON.stringify(answerImages).length > 850000) {
       examRun.submitted = false;
       showError("صور الحل كبيرة أوي. صوّر من مسافة أقرب أو قلل عدد الصور وحاول تاني.");
+      return;
+    }
+    // منع التسليم المكرر: لو الطالب سلّم الامتحان ده قبل كده (محاولة مش reset) ما نعملش محاولة جديدة
+    const dupSnap = await getDocs(query(collection(db, "attempts"),
+      where("uid", "==", session.uid), where("examId", "==", examId)));
+    const dupDoc = dupSnap.docs.find(d => d.data().status !== "reset");
+    if (dupDoc) {
+      stopExamRun();
+      showError("انت سلّمت الامتحان ده قبل كده.");
+      await showResult(dupDoc.id);
       return;
     }
     // المقالي الفاضي تمامًا (لا نص ولا صورة) بيتصحح صفر مباشرة ومبيستناش تصحيح المستر
@@ -1717,6 +1779,7 @@ async function submitExam(auto) {
       deviceUA, deviceName,
       submittedAt: serverTimestamp()
     });
+    attemptId = ref.id;
 
     // تنبيه تصحيح المقالي (watchFeed) — بيقراه فحص التنبيه الدوري
     if (pendingEssays > 0) {
@@ -1730,16 +1793,25 @@ async function submitExam(auto) {
       } catch { /* التسليم نفسه نجح — التنبيه مش شرط */ }
     }
 
-    // إشعار انتهاء الامتحان للطالب وولي الأمر
-    await notifyStudentAndParent({ id: session.studentId, name: session.name }, "exam_ended",
-      `«${session.name}» سلّم امتحان «${exam.title}».${pendingEssays > 0 ? " الدرجة النهائية هتظهر بعد تصحيح الأسئلة المقالية." : ` الدرجة: ${finalScore} من ${totalMarks}.`}`,
-      auth.currentUser?.uid || session.uid || null);
+    // إشعار انتهاء الامتحان للطالب وولي الأمر (best-effort — التسليم نفسه نجح خلاص)
+    try {
+      await notifyStudentAndParent({ id: session.studentId, name: session.name }, "exam_ended",
+        `«${session.name}» سلّم امتحان «${exam.title}».${pendingEssays > 0 ? " الدرجة النهائية هتظهر بعد تصحيح الأسئلة المقالية." : ` الدرجة: ${finalScore} من ${totalMarks}.`}`,
+        auth.currentUser?.uid || session.uid || null);
+    } catch { /* التسليم نجح — الإشعار مش شرط */ }
 
     stopExamRun();
     await showResult(ref.id);
   } catch (e) {
-    examRun.submitted = false;
-    showError("حصلت مشكلة أثناء التسليم: " + e.message);
+    if (!attemptId) {
+      // المحاولة لسه ما اتعملتش في Firestore — افتح التسليم تاني عشان الطالب يحاول
+      if (examRun) examRun.submitted = false;
+      showError("حصلت مشكلة أثناء التسليم: " + e.message);
+    } else {
+      // المحاولة اتسجلت فعلًا — ممنوع نفتح التسليم تاني (ده كان بيسبب محاولات مكررة)
+      try { stopExamRun(); await showResult(attemptId); }
+      catch { showError("تم تسليم الامتحان. لو النتيجة ما ظهرتش، ارجع لقائمة الامتحانات وهتلاقيها هناك."); }
+    }
   }
 }
 
