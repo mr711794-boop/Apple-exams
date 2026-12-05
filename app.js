@@ -1678,7 +1678,6 @@ async function submitExam(auto) {
   for (const q of questions) {
     if (q.type === "mcq" && answers[q.id] === q.correctIndex) mcqScore += q.marks;
   }
-  const hasEssay = questions.some(q => q.type === "essay");
   const totalMarks = questions.reduce((s, q) => s + q.marks, 0);
 
   try {
@@ -1688,6 +1687,20 @@ async function submitExam(auto) {
       showError("صور الحل كبيرة أوي. صوّر من مسافة أقرب أو قلل عدد الصور وحاول تاني.");
       return;
     }
+    // المقالي الفاضي تمامًا (لا نص ولا صورة) بيتصحح صفر مباشرة ومبيستناش تصحيح المستر
+    const essayGrades = {};
+    let pendingEssays = 0;
+    for (const q of questions) {
+      if (q.type !== "essay") continue;
+      const txt = answers[q.id];
+      const hasText = typeof txt === "string" && txt.trim() !== "";
+      const hasImage = !!answerImages[q.id];
+      if (!hasText && !hasImage) essayGrades[q.id] = 0;
+      else pendingEssays++;
+    }
+    const allEssaysGraded = pendingEssays === 0;
+    const essayScore = questions.filter(q => q.type === "essay").reduce((sum, q) => sum + (essayGrades[q.id] || 0), 0);
+    const finalScore = mcqScore + essayScore;
     // مدة الامتحان: وقت البدء والمدة بالثواني (لو وقت البدء مش متاح تتساب فاضية)
     const startedAtMs = examRun.startedAtMs || null;
     const durationSec = startedAtMs ? Math.max(0, Math.round((Date.now() - startedAtMs) / 1000)) : null;
@@ -1696,9 +1709,9 @@ async function submitExam(auto) {
       examId, studentId: session.studentId, studentName: session.name,
       uid: auth.currentUser?.uid || session.uid || null,
       answers, answerImages, mcqScore,
-      essayGrades: {},
-      finalScore: hasEssay ? mcqScore : mcqScore,
-      status: hasEssay ? "submitted" : "graded",
+      essayGrades,
+      finalScore,
+      status: allEssaysGraded ? "graded" : "submitted",
       startedAt: startedAtMs ? new Date(startedAtMs) : null,
       durationSec,
       deviceUA, deviceName,
@@ -1706,12 +1719,12 @@ async function submitExam(auto) {
     });
 
     // تنبيه تصحيح المقالي (watchFeed) — بيقراه فحص التنبيه الدوري
-    if (hasEssay) {
+    if (pendingEssays > 0) {
       try {
         await setDoc(doc(db, "watchFeed", ref.id), {
           attemptId: ref.id, examId, examTitle: exam.title,
           studentId: session.studentId, studentName: session.name,
-          pendingEssays: questions.filter(q => q.type === "essay").length,
+          pendingEssays,
           createdAt: serverTimestamp()
         });
       } catch { /* التسليم نفسه نجح — التنبيه مش شرط */ }
@@ -1719,7 +1732,7 @@ async function submitExam(auto) {
 
     // إشعار انتهاء الامتحان للطالب وولي الأمر
     await notifyStudentAndParent({ id: session.studentId, name: session.name }, "exam_ended",
-      `«${session.name}» سلّم امتحان «${exam.title}».${hasEssay ? " الدرجة النهائية هتظهر بعد تصحيح الأسئلة المقالية." : ` الدرجة: ${mcqScore} من ${totalMarks}.`}`,
+      `«${session.name}» سلّم امتحان «${exam.title}».${pendingEssays > 0 ? " الدرجة النهائية هتظهر بعد تصحيح الأسئلة المقالية." : ` الدرجة: ${finalScore} من ${totalMarks}.`}`,
       auth.currentUser?.uid || session.uid || null);
 
     stopExamRun();
