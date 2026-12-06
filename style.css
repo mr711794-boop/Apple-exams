@@ -102,8 +102,9 @@ html, body {
   border: 2px solid var(--apple-red);
   box-shadow: 0 8px 30px rgba(230,58,46,0.35);
 }
+/* v33 — الفيديو مكان اللوجو الثابت في شاشة الدخول (بيتكرر على طول) */
+.hero-video { display: block; margin: 0 auto; background: #000; }
 .login-hero h1 { margin: 12px 0 4px; font-size: 1.8rem; }
-.hero-sub { color: var(--muted); margin: 0; }
 .login-grid {
   display: grid;
   grid-template-columns: 1fr;
@@ -417,53 +418,3 @@ body.exam-blur #examQuestions{filter:blur(14px);opacity:.04}
 .solution-video a:hover{text-decoration:underline}
 .video-embed{position:relative;width:100%;max-width:100%;aspect-ratio:16/9;margin:10px 0;border-radius:10px;overflow:hidden;border:1px solid var(--card-border)}
 .video-embed iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
-
-/* ============ v32 — الشاشة الافتتاحية بالفيديو (بيتكرر مرتين) ============ */
-.splash-intro{
-  position:fixed;inset:0;z-index:9999;overflow:hidden;text-align:center;
-  display:flex;flex-direction:column;align-items:center;justify-content:center;
-  cursor:pointer;background:#000;
-  /* شبكة أمان بدون جافاسكريبت: تختفي لوحدها بعد 19 ثانية (الفيديو ~15 ثانية + ثانية للنص) */
-  animation:splashAutoHide 25s linear forwards;
-}
-@keyframes splashAutoHide{
-  0%,95%{opacity:1;visibility:visible}
-  100%{opacity:0;visibility:hidden}
-}
-/* الفيديو بيملأ الشاشة والإطار كله باين على الموبايل */
-.splash-video{
-  position:absolute;inset:0;width:100%;height:100%;
-  object-fit:contain;background:#000;pointer-events:none;
-}
-/* بديل آمن لو الفيديو ما اشتغلش: اللوجو في النص */
-.splash-fallback{
-  position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;
-}
-.splash-fallback[hidden]{display:none}
-.splash-fallback-logo{
-  width:min(168px,44vw);height:min(168px,44vw);object-fit:cover;
-  border-radius:28px;border:3px solid var(--apple-red);
-  box-shadow:0 14px 40px rgba(230,58,46,.35);
-}
-/* النص بيظهر في آخر الفيديو ويقعد لحظة قبل ما الشاشة تختفي */
-.splash-title{
-  position:absolute;inset-inline:0;bottom:12%;margin:0;padding:0 18px;pointer-events:none;
-  font-size:clamp(1.5rem,6.5vw,2.3rem);color:#fff;
-  text-shadow:0 2px 18px rgba(0,0,0,.85),0 0 42px rgba(240,123,63,.55);
-  opacity:0;transform:translateY(12px);
-  transition:opacity .6s ease,transform .6s ease;
-}
-.splash-title.show{opacity:1;transform:translateY(0)}
-.splash-hint{
-  position:absolute;bottom:22px;inset-inline:0;margin:0;color:rgba(255,255,255,.75);font-size:.9rem;
-  pointer-events:none;
-  animation:splashHintPulse 1.8s ease-in-out infinite;
-}
-@keyframes splashHintPulse{0%,100%{opacity:.45}50%{opacity:.95}}
-/* تقليل الحركة: من غير فيديو، لوجو ثابت + النص */
-@media (prefers-reduced-motion: reduce){
-  .splash-intro{animation:none}
-  .splash-intro *{animation:none !important}
-  .splash-video{display:none}
-  .splash-title{opacity:1;transform:none}
-}

@@ -6,103 +6,9 @@
 <title>امتحانات التفاحة — المستر محمد رمضان</title>
 <meta name="description" content="منصة امتحانات المستر محمد رمضان (مستر فيزيا) لطلبة السنتر والمنصة">
 <link rel="icon" href="logo.jpg?v=3">
-<link rel="stylesheet" href="style.css?v=32">
+<link rel="stylesheet" href="style.css?v=33">
 </head>
 <body>
-
-<!-- ============ شاشة افتتاحية بالفيديو (v32) — مرة واحدة في كل جلسة، الفيديو بيتكرر مرتين، دوس للتخطي ============ -->
-<div id="splashIntro" class="splash-intro" aria-hidden="true">
-  <video id="splashVideo" class="splash-video" src="intro-video.mp4?v=32" autoplay muted playsinline preload="auto" poster="logo.jpg?v=3"></video>
-  <div id="splashFallback" class="splash-fallback" hidden>
-    <img src="logo.jpg?v=3" alt="" class="splash-fallback-logo">
-  </div>
-  <h1 id="splashTitle" class="splash-title">منصة امتحانات مستر محمد رمضان</h1>
-  <p class="splash-hint">دوس في أي مكان للتخطي</p>
-</div>
-<script>
-(function () {
-  try {
-    var el = document.getElementById("splashIntro");
-    if (!el) return;
-    var KEY = "tafaha_splash_seen";
-    var seen = false;
-    try { seen = sessionStorage.getItem(KEY) === "1"; } catch (e) {}
-    if (seen) { if (el.parentNode) el.parentNode.removeChild(el); return; }
-    try { sessionStorage.setItem(KEY, "1"); } catch (e) {}
-    try { document.body.style.overflow = "hidden"; } catch (e) {}
-    var video = document.getElementById("splashVideo");
-    var fallback = document.getElementById("splashFallback");
-    var title = document.getElementById("splashTitle");
-    var done = false;
-    function kill() {
-      try {
-        el.style.animation = "none";
-        el.style.transition = "opacity .45s ease";
-        el.style.opacity = "0";
-        el.style.pointerEvents = "none";
-        document.body.style.overflow = "";
-        setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 500);
-      } catch (e) { try { el.style.display = "none"; document.body.style.overflow = ""; } catch (_) {} }
-    }
-    function finish() { if (done) return; done = true; kill(); }
-    function showTitle() { try { if (title) title.classList.add("show"); } catch (e) {} }
-    // بديل آمن لو الفيديو ما اشتغلش: اللوجو + النص لحظة وبعدين تختفي الشاشة
-    function useFallback() {
-      if (done) return;
-      try { if (video) video.style.display = "none"; } catch (e) {}
-      try { if (fallback) fallback.hidden = false; } catch (e) {}
-      showTitle();
-      setTimeout(finish, 1500);
-    }
-    var reduced = false;
-    try { reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches; } catch (e) {}
-    el.addEventListener("click", finish);
-    el.addEventListener("touchstart", finish, { passive: true });
-    if (reduced || !video) {
-      useFallback();
-    } else {
-      var started = false;
-      var plays = 0;
-      var dur = 0;
-      video.addEventListener("playing", function () { started = true; });
-      video.addEventListener("error", useFallback, true);
-      video.addEventListener("loadedmetadata", function () {
-        try { var d = video.duration; if (isFinite(d) && d > 0) dur = d; } catch (e) {}
-      });
-      // الفيديو بيشتغل مرتين (إعادة واحدة): بعد الأولى يعيد نفسه، وبعد التانية النص يظهر والشاشة تختفي
-      video.addEventListener("ended", function () {
-        plays++;
-        if (plays < 2) {
-          try {
-            video.currentTime = 0;
-            var rp = video.play();
-            if (rp && rp.catch) rp.catch(function () { showTitle(); setTimeout(finish, 1000); });
-            // النص يظهر في آخر ثانيتين من المرة التانية
-            if (dur > 2) setTimeout(showTitle, Math.max(0, (dur - 2) * 1000));
-          } catch (e) { showTitle(); setTimeout(finish, 1000); }
-        } else {
-          showTitle();
-          setTimeout(finish, 1000);
-        }
-      });
-      try {
-        var p = video.play();
-        if (p && p.catch) p.catch(useFallback);
-      } catch (e) { useFallback(); }
-      // لو الفيديو ما بدأش خلال 4 ثواني (اتصال بطيء/ملف مش موجود) روح للبديل
-      setTimeout(function () { if (!started && !done) useFallback(); }, 4000);
-      // شبكة أمان: الفيديو ~10.5 ثانية × مرتين + ثانية للنص، فأقصى مدة للشاشة 26 ثانية
-      setTimeout(finish, 26000);
-    }
-    // شبكة أمان أخيرة: شيل الشاشة مهما حصل
-    setTimeout(function () {
-      try { document.body.style.overflow = ""; if (el.parentNode) el.parentNode.removeChild(el); } catch (e) {}
-    }, 28000);
-  } catch (e) {
-    try { var x = document.getElementById("splashIntro"); if (x) x.style.display = "none"; document.body.style.overflow = ""; } catch (_) {}
-  }
-})();
-</script>
 
 <!-- شريط علوي -->
 <header class="topbar">
@@ -136,9 +42,21 @@
   <!-- ============ شاشة الدخول ============ -->
   <section id="loginScreen" class="screen hidden">
     <div class="login-hero">
-      <img src="logo.jpg?v=3" alt="شعار MR التفاحة" class="hero-logo">
-      <h1>امتحانات التفاحة</h1>
-      <p class="hero-sub">منصة امتحانات المستر محمد رمضان — مستر فيزيا</p>
+      <video id="heroVideo" class="hero-logo hero-video" src="intro-video.mp4?v=33" poster="logo.jpg?v=3" autoplay muted playsinline loop preload="auto" aria-label="شعار MR التفاحة"></video>
+      <script>
+      (function () {
+        try {
+          var v = document.getElementById("heroVideo");
+          if (!v) return;
+          // تقليل الحركة: اللوجو الثابت (poster) بس من غير تشغيل
+          if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+            v.removeAttribute("autoplay");
+            try { v.pause(); } catch (e) {}
+          }
+        } catch (e) {}
+      })();
+      </script>
+      <h1>منصة امتحانات مستر محمد رمضان</h1>
     </div>
 
     <div class="login-grid">
@@ -469,9 +387,9 @@
 </main>
 
 <footer class="footer">
-  <p>امتحانات التفاحة — المستر محمد رمضان (مستر فيزيا) — <span class="version-stamp">v32</span></p>
+  <p>امتحانات التفاحة — المستر محمد رمضان (مستر فيزيا) — <span class="version-stamp">v33</span></p>
 </footer>
 
-<script type="module" src="app.js?v=32"></script>
+<script type="module" src="app.js?v=33"></script>
 </body>
 </html>
