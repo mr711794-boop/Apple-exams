@@ -1371,9 +1371,28 @@ async function resetAttempt(attemptId) {
     mcqScore: null, finalScore: null, resetAt: serverTimestamp()
   });
   try { await deleteDoc(doc(db, "watchFeed", attemptId)); } catch { /* تجاهل */ }
-  // مسح فهرس المحاولات عشان الطالب يقدر يدخل تاني
+  // فهرس المحاولات: لو لسه في محاولة تانية مش reset لنفس الطالب+الامتحان، الفهرس يفضل
+  // موجود وبيشاور على أحدث محاولة باقية (الطالب سلّم فعلًا — ما ينفعش يبدأ من جديد).
+  // لو مفيش محاولات باقية، نمسح الفهرس عشان الطالب يقدر يدخل تاني.
   if (att?.studentId && att?.examId) {
-    try { await deleteDoc(doc(db, "attemptIndex", attemptIndexId(att.studentId, att.examId))); } catch { /* تجاهل */ }
+    try {
+      const restSnap = await getDocs(query(collection(db, "attempts"),
+        where("studentId", "==", att.studentId), where("examId", "==", att.examId)));
+      const remaining = restSnap.docs
+        .map(d => ({ id: d.id, ...d.data() }))
+        .filter(a => a.status !== "reset")
+        .sort((a, b) => (b.submittedAt?.seconds || 0) - (a.submittedAt?.seconds || 0));
+      const indexRef = doc(db, "attemptIndex", attemptIndexId(att.studentId, att.examId));
+      if (remaining.length > 0) {
+        const latest = remaining[0];
+        await setDoc(indexRef, {
+          studentId: att.studentId, examId: att.examId, attemptId: latest.id,
+          submittedAt: latest.submittedAt || serverTimestamp()
+        });
+      } else {
+        await deleteDoc(indexRef);
+      }
+    } catch { /* تجاهل */ }
   }
   await renderResults();
 }
@@ -1540,12 +1559,20 @@ async function enterStudent() {
 // مش بهوية المتصفح (uid) — عشان المنع يشتغل حتى من جهاز أو متصفح مختلف.
 // وجود المستند = الطالب سلّم خلاص؛ المستر بيمسحه لما يعمل «إعادة المحاولة».
 function attemptIndexId(studentId, examId) { return `${studentId}_${examId}`; }
+// عقد الدالة (v28 — fail-closed): ترجع بيانات المستند لو موجود، وnull لو مش موجود فعلًا،
+// وترمي خطأ لو القراءة فشلت (بعد محاولة تانية واحدة) — المتصل لازم يمنع الدخول/التسليم وقتها
+// بدل ما يفتح الباب على أساس «مفيش فهرس» وهو مش متأكد.
 async function getAttemptIndex(studentId, examId) {
   if (!studentId || !examId) return null;
+  const ref = doc(db, "attemptIndex", attemptIndexId(studentId, examId));
   try {
-    const snap = await getDoc(doc(db, "attemptIndex", attemptIndexId(studentId, examId)));
+    const snap = await getDoc(ref);
     return snap.exists() ? snap.data() : null;
-  } catch { return null; }
+  } catch {
+    await new Promise(r => setTimeout(r, 600));
+    const snap = await getDoc(ref); // لو فشلت تاني الخطأ بيترمي للمتصل
+    return snap.exists() ? snap.data() : null;
+  }
 }
 
 async function renderStudentExams() {
@@ -1558,20 +1585,27 @@ async function renderStudentExams() {
   const mine = exams.filter(e => e.classId === session.classId && examVisibleToStudent(e, session.studentId));
 
   // فهرس المحاولات (مربوط بالطالب نفسه): بيمنع الدخول التاني حتى من جهاز/متصفح مختلف
+  // لو قراءة الفهرس فشلت لامتحان معين (fail-closed): ما نعرضش «ابدأ الامتحان» خالص،
+  // نعرض تنبيه «حدّث الصفحة» بدلها — ممنوع فتح الدخول وحالة الحاجز مش معروفة.
   const indexByExam = new Map();
+  const indexErrorExams = new Set();
   await Promise.all(mine.map(async (e) => {
-    const idx = await getAttemptIndex(session.studentId, e.id);
-    if (idx) indexByExam.set(e.id, idx);
+    try {
+      const idx = await getAttemptIndex(session.studentId, e.id);
+      if (idx) indexByExam.set(e.id, idx);
+    } catch { indexErrorExams.add(e.id); }
   }));
 
   $("studentExamsList").innerHTML = mine.map(e => {
     const attempt = attempts.find(a => a.examId === e.id && a.status !== "reset");
     const idx = indexByExam.get(e.id);
+    const idxErr = indexErrorExams.has(e.id);
     const startAt = e.startAt ? (e.startAt.toDate ? e.startAt.toDate() : new Date(e.startAt)) : null;
     const notYet = startAt && startAt > now;
     let action = "";
     if (attempt) action = `<button class="btn btn-primary btn-small" data-result="${attempt.id}" type="button">عرض النتيجة</button>`;
     else if (idx) action = `<span class="status-chip status-done">سلّمت الامتحان</span>`;
+    else if (idxErr) action = `<span class="status-chip status-pending">حدّث الصفحة</span>`;
     else if (notYet) action = `<span class="status-chip status-pending">يبدأ ${fmtDate(startAt)}</span>`;
     else action = `<button class="btn btn-green btn-small" data-start="${e.id}" type="button">ابدأ الامتحان</button>`;
     return `
@@ -1615,7 +1649,11 @@ async function startExam(examId) {
     where("uid", "==", session.uid), where("examId", "==", examId)));
   if (existing.docs.some(d => d.data().status !== "reset")) { showError("انت سلّمت الامتحان ده قبل كده، والدخول مرة واحدة بس."); return; }
   // نفس الحاجز مربوط بالطالب نفسه (studentId) — بيشتغل حتى لو فتح من جهاز/متصفح تاني
-  if (await getAttemptIndex(session.studentId, examId)) { showError("انت سلّمت الامتحان ده قبل كده، والدخول مرة واحدة بس."); return; }
+  // لو قراءة الفهرس فشلت (fail-closed): نمنع الدخول بدل ما نفتحه وحالة الحاجز مش معروفة
+  let idxAtStart = null;
+  try { idxAtStart = await getAttemptIndex(session.studentId, examId); }
+  catch { showError("في مشكلة في الاتصال، حدّث الصفحة وحاول تاني."); return; }
+  if (idxAtStart) { showError("انت سلّمت الامتحان ده قبل كده، والدخول مرة واحدة بس."); return; }
 
   const examSnap = await getDoc(doc(db, "exams", examId));
   if (!examSnap.exists()) { showError("الامتحان مش موجود."); return; }
@@ -2006,7 +2044,15 @@ async function submitExam(auto) {
       return;
     }
     // نفس الحاجز مربوط بالطالب نفسه (studentId) — بيمنع التسليم التاني من جهاز/متصفح مختلف
-    const idxData = await getAttemptIndex(session.studentId, examId);
+    // لو قراءة الفهرس فشلت (fail-closed): نوقف التسليم من غير ما نعمل المحاولة،
+    // ونسيب الامتحان شغال (من غير stopExamRun) عشان الطالب يدوس تسليم تاني.
+    let idxData = null;
+    try { idxData = await getAttemptIndex(session.studentId, examId); }
+    catch {
+      examRun.submitted = false;
+      showError("في مشكلة في الاتصال، حدّث الصفحة وحاول تاني.");
+      return;
+    }
     if (idxData) {
       stopExamRun();
       showError("انت سلّمت الامتحان ده قبل كده.");
@@ -2046,12 +2092,15 @@ async function submitExam(auto) {
     attemptId = ref.id;
 
     // فهرس المحاولات: تسجيل إن الطالب ده سلّم الامتحان ده (مربوط بالطالب مش بالمتصفح)
-    try {
-      await setDoc(doc(db, "attemptIndex", attemptIndexId(session.studentId, examId)), {
-        studentId: session.studentId, examId, attemptId: ref.id,
-        submittedAt: serverTimestamp()
-      });
-    } catch { /* التسليم نفسه نجح — الفهرس مش شرط */ }
+    // مهم من v28: قواعد Firestore v5 بتمنع أي محاولة جديدة لو الفهرس موجود، فكتابة الفهرس
+    // بتتحاول تاني مرة لو فشلت (لسه best-effort بعدها — التسليم نفسه نجح والتسليم مقفول)
+    const indexRef = doc(db, "attemptIndex", attemptIndexId(session.studentId, examId));
+    const indexData = {
+      studentId: session.studentId, examId, attemptId: ref.id,
+      submittedAt: serverTimestamp()
+    };
+    try { await setDoc(indexRef, indexData); }
+    catch { try { await setDoc(indexRef, indexData); } catch { /* التسليم نفسه نجح — الفهرس مش شرط */ } }
 
     // تنبيه تصحيح المقالي (watchFeed) — بيقراه فحص التنبيه الدوري
     if (pendingEssays > 0) {
