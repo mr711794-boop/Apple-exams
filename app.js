@@ -112,6 +112,95 @@ function updateTopbar() {
   else { hide(who); hide($("logoutBtn")); }
 }
 
+// ---------------- الحضور (الطلبة دلوقتي) ----------------
+// نبض حضور الطالب: مستند presence/{uid} بيتجدد كل 30 ثانية طول ما الطالب داخل،
+// والمدرس بيقراه عشان يعرف مين فاتح الموقع ومين بيمتحن حاليًا. المستندات اللي
+// آخر تحديث ليها أقدم من 90 ثانية بتتحسب «مش موجود» (المتصفح اتقفل من غير خروج).
+// المدرس نفسه ما بيكتبش حضور خالص.
+let presenceTimer = null;          // مؤقت نبض الطالب
+let presenceRefreshTimer = null;   // مؤقت تحديث كارت المدرس
+const PRESENCE_STALE_MS = 90000;
+
+function presencePayload(status, examId = null, examTitle = null) {
+  return {
+    studentId: session?.studentId || null,
+    name: session?.name || "",
+    classId: session?.classId || null,
+    status,
+    examId: status === "exam" ? (examId || null) : null,
+    examTitle: status === "exam" ? (examTitle || null) : null,
+    updatedAt: serverTimestamp()
+  };
+}
+
+function presenceStatusNow() {
+  if (examRun && !examRun.submitted) return { status: "exam", examId: examRun.examId, examTitle: examRun.exam?.title || null };
+  return { status: "online", examId: null, examTitle: null };
+}
+
+async function writePresence(status, examId = null, examTitle = null) {
+  if (!db || session?.role !== "student") return;
+  const uid = auth?.currentUser?.uid || session.uid;
+  if (!uid) return;
+  try { await setDoc(doc(db, "presence", uid), presencePayload(status, examId, examTitle)); }
+  catch { /* الحضور مش شرط — تجاهل */ }
+}
+
+function startPresence() {
+  stopPresence();
+  if (session?.role !== "student") return;
+  const tick = () => { const s = presenceStatusNow(); writePresence(s.status, s.examId, s.examTitle); };
+  tick();
+  presenceTimer = setInterval(tick, 30000);
+}
+function stopPresence() {
+  if (presenceTimer) { clearInterval(presenceTimer); presenceTimer = null; }
+}
+async function clearPresence() {
+  stopPresence();
+  const uid = auth?.currentUser?.uid || session?.uid;
+  if (!db || !uid || session?.role !== "student") return;
+  try { await deleteDoc(doc(db, "presence", uid)); } catch { /* تجاهل */ }
+}
+
+// تجميع الحضور لعرض المدرس: اللي آخر تحديثه من أكتر من 90 ثانية يتحسب مش موجود.
+// updatedAt الفاضي (لسه ما اتسجلش على السيرفر) بيتحسب موجود — كتابة لسه حاصلة.
+function summarizePresence(docs, nowMs) {
+  const fresh = docs.filter(d => d.updatedAtMs == null || nowMs - d.updatedAtMs <= PRESENCE_STALE_MS);
+  const inExam = fresh.filter(d => d.status === "exam");
+  return { onlineCount: fresh.length, examCount: inExam.length, inExam };
+}
+
+async function renderPresence() {
+  const listEl = $("presenceList");
+  if (!listEl || session?.role !== "teacher") return;
+  try {
+    const [snap, classes] = await Promise.all([getDocs(collection(db, "presence")), getClasses()]);
+    const className = (id) => classes.find(c => c.id === id)?.name || "";
+    const docs = snap.docs.map(d => {
+      const data = d.data();
+      const ts = data.updatedAt;
+      return { ...data, updatedAtMs: ts?.toMillis ? ts.toMillis() : (ts ? new Date(ts).getTime() : null) };
+    });
+    const s = summarizePresence(docs, Date.now());
+    $("presenceOnlineCount").textContent = s.onlineCount;
+    $("presenceExamCount").textContent = s.examCount;
+    listEl.innerHTML = s.inExam.map(d =>
+      `<div class="list-item"><span>🎓 ${esc(d.name || "طالب")}${d.classId && className(d.classId) ? " — " + esc(className(d.classId)) : ""}</span><span class="hint">📝 ${esc(d.examTitle || "امتحان")}</span></div>`
+    ).join("") || `<p class="hint">مفيش حد بيمتحن دلوقتي.</p>`;
+    $("presenceUpdatedAt").textContent = "آخر تحديث: " + new Date().toLocaleTimeString("ar-EG", { hour: "numeric", minute: "2-digit", second: "2-digit" });
+  } catch { /* تجاهل — التحديث الجاي هيحاول تاني */ }
+}
+
+function startPresenceWidget() {
+  stopPresenceWidget();
+  renderPresence();
+  presenceRefreshTimer = setInterval(renderPresence, 30000);
+}
+function stopPresenceWidget() {
+  if (presenceRefreshTimer) { clearInterval(presenceRefreshTimer); presenceRefreshTimer = null; }
+}
+
 // ---------------- الإشعارات ----------------
 async function addNotification(target, studentId, studentName, type, message, uid = null) {
   await addDoc(collection(db, "notifications"), {
@@ -279,6 +368,7 @@ function bindEvents() {
   $("studentCode").addEventListener("keydown", e => { if (e.key === "Enter") studentLogin(); });
   $("studentName").addEventListener("keydown", e => { if (e.key === "Enter") studentLogin(); });
   $("logoutBtn").addEventListener("click", logout);
+  $("presenceRefreshBtn").addEventListener("click", renderPresence);
   $("studentPushBtn").addEventListener("click", () => enablePush(session.studentId, session.classId, $("studentPushBtn"), $("studentPushStatus")));
   $("teacherPushBtn").addEventListener("click", () => enablePush("teacher", null, $("teacherPushBtn"), $("teacherPushStatus")));
 
@@ -425,7 +515,10 @@ async function studentLogin() {
 }
 
 async function logout() {
+  stopPresenceWidget();
+  stopPresence();
   stopExamRun();
+  await clearPresence(); // قبل مسح الجلسة وقبل signOut — القواعد بتطلب نفس الـuid وهو داخل
   session = null;
   saveSession();
   updateTopbar();
@@ -438,6 +531,7 @@ async function logout() {
 // ============================================================
 async function enterTeacher() {
   showScreen("teacherScreen");
+  startPresenceWidget();
   await Promise.all([renderClasses(), renderExams(), loadSettings(), updateGradingBadge()]);
   refreshPushButton($("teacherPushBtn"), $("teacherPushStatus"), "teacher", null);
   switchTab("classesTab");
@@ -1318,6 +1412,7 @@ function paintGradingQueue() {
           <span class="item-title">${esc(gradingStudentNames.get(p.attempt.studentId) || "—")}</span>
           <div><strong>إجابة الطالب:</strong> ${esc(p.attempt.answers?.[p.question.id] || "(من غير إجابة نصية)")}</div>
           ${p.attempt.answerImages?.[p.question.id] ? `<img class="question-img" src="${esc(p.attempt.answerImages[p.question.id])}" alt="صورة حل الطالب">` : ""}
+          <textarea id="comment-${p.attempt.id}-${p.question.id}" rows="2" placeholder="تعليق للطالب 🍎 (اختياري)" style="margin-top:8px">${esc(p.attempt.essayComments?.[p.question.id] || "")}</textarea>
           <div class="row" style="margin-top:8px">
             <input type="number" min="0" max="${p.question.marks}" step="0.25" id="grade-${p.attempt.id}-${p.question.id}" placeholder="الدرجة من ${p.question.marks}" style="max-width:160px">
             <button class="btn btn-green btn-small" data-grade-attempt="${p.attempt.id}" data-grade-question="${p.question.id}" type="button">اعتماد الدرجة</button>
@@ -1339,8 +1434,12 @@ function paintGradingQueue() {
       }
       btn.disabled = true;
       try {
-        await gradeEssay(p.attempt, p.question, val, gradingQuestionsByExam.get(p.attempt.examId));
+        const comment = $(`comment-${attemptId}-${questionId}`)?.value ?? "";
+        await gradeEssay(p.attempt, p.question, val, gradingQuestionsByExam.get(p.attempt.examId), comment);
         p.attempt.essayGrades = { ...(p.attempt.essayGrades || {}), [questionId]: val };
+        p.attempt.essayComments = { ...(p.attempt.essayComments || {}) };
+        if (comment.trim()) p.attempt.essayComments[questionId] = comment.trim();
+        else delete p.attempt.essayComments[questionId];
         gradingPending.splice(idx, 1);
         paintGradingQueue();
         paintGradingBadge(gradingPending.length);
@@ -1351,8 +1450,13 @@ function paintGradingQueue() {
     }));
 }
 
-async function gradeEssay(attempt, question, val, questionsOpt) {
+async function gradeEssay(attempt, question, val, questionsOpt, comment) {
   const essayGrades = { ...(attempt.essayGrades || {}), [question.id]: val };
+  const essayComments = { ...(attempt.essayComments || {}) };
+  if (typeof comment === "string") {
+    if (comment.trim()) essayComments[question.id] = comment.trim();
+    else delete essayComments[question.id];
+  }
   const questions = questionsOpt || await getQuestions(attempt.examId);
   const essays = questions.filter(q => q.type === "essay");
   const allGraded = essays.every(q => essayGrades[q.id] !== undefined);
@@ -1361,7 +1465,7 @@ async function gradeEssay(attempt, question, val, questionsOpt) {
   const totalMarks = questions.reduce((sum, q) => sum + q.marks, 0);
 
   await updateDoc(doc(db, "attempts", attempt.id), {
-    essayGrades, finalScore,
+    essayGrades, essayComments, finalScore,
     status: allGraded ? "graded" : "submitted"
   });
 
@@ -1398,7 +1502,7 @@ async function resetAttempt(attemptId) {
   let att = null;
   try { const s = await getDoc(doc(db, "attempts", attemptId)); if (s.exists()) att = s.data(); } catch { /* تجاهل */ }
   const resetData = {
-    status: "reset", answers: {}, answerImages: {}, essayGrades: {},
+    status: "reset", answers: {}, answerImages: {}, essayGrades: {}, essayComments: {},
     mcqScore: null, finalScore: null, resetAt: serverTimestamp()
   };
   if (att?.studentId && att?.examId) {
@@ -1500,6 +1604,7 @@ function toggleAttemptAnswers(attempt, questions, studentName, studentCode, tota
       <div>إجابة الطالب: ${hasText ? esc(ans) : (ansImg ? "(صورة)" : "سابها فاضية")}</div>
       ${ansImg ? `<img class="question-img" src="${esc(ansImg)}" alt="صورة حل الطالب">` : ""}
       <div class="${grade === undefined ? "mark-pending" : "mark-ok"}">${grade === undefined ? "⏳ لسه ما اتصححش" : `الدرجة: ${grade} من ${q.marks}`}</div>
+      ${attempt.essayComments?.[q.id] ? `<div class="teacher-comment">تعليق المستر 🍎: ${esc(attempt.essayComments[q.id])}</div>` : ""}
     </div>`;
   }).join("");
   box.innerHTML = `<div class="regrade-panel">${header}<div class="review-list">${items}</div></div>`;
@@ -1512,12 +1617,15 @@ function openRegrade(attempt, questions) {
   box.innerHTML = `<div class="regrade-panel">
     ${essays.map(q => `
       <label class="field"><span>درجة: ${esc(q.text || "سؤال مقالي")} (من ${q.marks})</span>
-      <input type="number" min="0" max="${q.marks}" step="0.25" id="rg-${attempt.id}-${q.id}" value="${attempt.essayGrades?.[q.id] ?? ""}"></label>`).join("")}
+      <input type="number" min="0" max="${q.marks}" step="0.25" id="rg-${attempt.id}-${q.id}" value="${attempt.essayGrades?.[q.id] ?? ""}"></label>
+      <label class="field"><span>تعليق للطالب 🍎 (اختياري)</span>
+      <textarea id="rgc-${attempt.id}-${q.id}" rows="2">${esc(attempt.essayComments?.[q.id] || "")}</textarea></label>`).join("")}
     <button class="btn btn-primary btn-small" id="rg-save-${attempt.id}" type="button">حفظ التصحيح</button>
     <p class="error-text hidden" id="rg-err-${attempt.id}"></p>
   </div>`;
   $("rg-save-" + attempt.id).addEventListener("click", async () => {
     const essayGrades = { ...(attempt.essayGrades || {}) };
+    const essayComments = { ...(attempt.essayComments || {}) };
     for (const q of essays) {
       const v = parseFloat($("rg-" + attempt.id + "-" + q.id).value);
       if (isNaN(v) || v < 0 || v > q.marks) {
@@ -1525,10 +1633,12 @@ function openRegrade(attempt, questions) {
         e.textContent = "اكتب درجة صحيحة لكل سؤال مقالي (من 0 لدرجة السؤال)."; show(e); return;
       }
       essayGrades[q.id] = v;
+      const c = ($("rgc-" + attempt.id + "-" + q.id)?.value || "").trim();
+      if (c) essayComments[q.id] = c; else delete essayComments[q.id];
     }
     const essayScore = essays.reduce((sum, q) => sum + (essayGrades[q.id] || 0), 0);
     await updateDoc(doc(db, "attempts", attempt.id), {
-      essayGrades, finalScore: (attempt.mcqScore || 0) + essayScore, status: "graded"
+      essayGrades, essayComments, finalScore: (attempt.mcqScore || 0) + essayScore, status: "graded"
     });
     try { await deleteDoc(doc(db, "watchFeed", attempt.id)); } catch { /* تجاهل */ }
     await renderResults();
@@ -1568,6 +1678,7 @@ async function saveSettings() {
 // ============================================================
 async function enterStudent() {
   showScreen("studentScreen");
+  startPresence();
   $("studentWelcome").textContent = "أهلاً بيك، " + session.name + " 👋";
 
   // رابط المنصة
@@ -1707,6 +1818,7 @@ async function startExam(examId) {
   hide($("violationsWarn"));
   renderExamQuestions();
   showScreen("examScreen");
+  writePresence("exam", examId, exam.title);
 
   // ملء الشاشة إن أمكن
   try { await document.documentElement.requestFullscreen(); } catch { /* مش متاح على كل الأجهزة */ }
@@ -2064,6 +2176,8 @@ function stopExamRun() {
   const wm = $("examWatermark"); if (wm) wm.innerHTML = "";
   document.body.classList.remove("exam-blur");
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  // رجوع الحضور لـ«فاتح الموقع» بعد انتهاء الامتحان (مش أثناء الخروج — المؤقت بيكون وقف)
+  if (presenceTimer) writePresence("online");
 }
 
 async function submitExam(auto) {
@@ -2262,6 +2376,7 @@ async function showResult(attemptId) {
         <div>إجابتك: ${esc(ans || "(من غير إجابة نصية)")}</div>
         ${attempt.answerImages?.[q.id] ? `<img class="question-img" src="${esc(attempt.answerImages[q.id])}" alt="صورة حلك">` : ""}
         <div class="${grade === undefined ? "mark-pending" : "mark-ok"}">${grade === undefined ? "⏳ مستني تصحيح المستر" : `الدرجة: ${grade} من ${q.marks}`}</div>
+        ${attempt.essayComments?.[q.id] ? `<div class="teacher-comment">تعليق المستر 🍎: ${esc(attempt.essayComments[q.id])}</div>` : ""}
       </div>`;
     }).join("");
     reviewHtml = `<div id="detailedReview" class="review-list hidden">${videoHtml}${review}</div>`;
