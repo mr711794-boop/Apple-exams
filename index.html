@@ -6,7 +6,7 @@
 <title>امتحانات التفاحة — المستر محمد رمضان</title>
 <meta name="description" content="منصة امتحانات المستر محمد رمضان (مستر فيزيا) لطلبة السنتر والمنصة">
 <link rel="icon" href="logo.jpg?v=3">
-<link rel="stylesheet" href="style.css?v=33">
+<link rel="stylesheet" href="style.css?v=34">
 </head>
 <body>
 
@@ -42,17 +42,57 @@
   <!-- ============ شاشة الدخول ============ -->
   <section id="loginScreen" class="screen hidden">
     <div class="login-hero">
-      <video id="heroVideo" class="hero-logo hero-video" src="intro-video.mp4?v=33" poster="logo.jpg?v=3" autoplay muted playsinline loop preload="auto" aria-label="شعار MR التفاحة"></video>
+      <div class="hero-video-wrap">
+        <video id="heroVideo" class="hero-logo hero-video" src="intro-video.mp4?v=34" poster="logo.jpg?v=3" autoplay muted playsinline loop preload="auto" aria-label="شعار MR التفاحة"></video>
+        <button id="heroSoundBtn" class="hero-sound-btn" type="button" aria-label="تشغيل/كتم الصوت" aria-pressed="false">🔇</button>
+      </div>
       <script>
       (function () {
         try {
           var v = document.getElementById("heroVideo");
+          var btn = document.getElementById("heroSoundBtn");
           if (!v) return;
-          // تقليل الحركة: اللوجو الثابت (poster) بس من غير تشغيل
+          function syncBtn() {
+            if (!btn) return;
+            btn.textContent = v.muted ? "🔇" : "🔊";
+            btn.setAttribute("aria-pressed", v.muted ? "false" : "true");
+          }
+          // تقليل الحركة: اللوجو الثابت (poster) بس من غير تشغيل ولا صوت
           if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
             v.removeAttribute("autoplay");
             try { v.pause(); } catch (e) {}
+            if (btn) btn.style.display = "none";
+            return;
           }
+          // الصوت بيشتغل مع أول لمسة في أي مكان في الصفحة (المتصفح بيمنع الصوت التلقائي)
+          function firstTap() {
+            try {
+              if (v.offsetParent === null) return; // الفيديو مش ظاهر دلوقتي — نستنى لمسة تانية
+              v.muted = false;
+              var p = v.play();
+              if (p && p.catch) p.catch(function () {});
+              document.removeEventListener("pointerdown", firstTap);
+              syncBtn();
+            } catch (e) {}
+          }
+          document.addEventListener("pointerdown", firstTap);
+          // زرار الصوت: تشغيل/كتم يدوي
+          if (btn) {
+            btn.addEventListener("click", function (ev) {
+              try {
+                ev.stopPropagation();
+                document.removeEventListener("pointerdown", firstTap);
+                v.muted = !v.muted;
+                if (!v.muted) {
+                  var p = v.play();
+                  if (p && p.catch) p.catch(function () {});
+                }
+                syncBtn();
+              } catch (e) {}
+            });
+          }
+          v.addEventListener("volumechange", syncBtn);
+          syncBtn();
         } catch (e) {}
       })();
       </script>
@@ -387,9 +427,9 @@
 </main>
 
 <footer class="footer">
-  <p>امتحانات التفاحة — المستر محمد رمضان (مستر فيزيا) — <span class="version-stamp">v33</span></p>
+  <p>امتحانات التفاحة — المستر محمد رمضان (مستر فيزيا) — <span class="version-stamp">v34</span></p>
 </footer>
 
-<script type="module" src="app.js?v=33"></script>
+<script type="module" src="app.js?v=34"></script>
 </body>
 </html>
