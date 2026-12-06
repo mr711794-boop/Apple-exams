@@ -6,7 +6,7 @@
 <title>امتحانات التفاحة — المستر محمد رمضان</title>
 <meta name="description" content="منصة امتحانات المستر محمد رمضان (مستر فيزيا) لطلبة السنتر والمنصة">
 <link rel="icon" href="logo.jpg?v=3">
-<link rel="stylesheet" href="style.css?v=26">
+<link rel="stylesheet" href="style.css?v=27">
 </head>
 <body>
 
@@ -133,6 +133,8 @@
         <div id="studentsList" class="list"></div>
         <button id="syncLoginIndexBtn" class="btn btn-ghost btn-small" type="button">🔄 مزامنة فهرس دخول الطلبة</button>
         <p id="syncLoginIndexMsg" class="hint hidden"></p>
+        <button id="syncAttemptIndexBtn" class="btn btn-ghost btn-small" type="button">🔄 مزامنة فهرس المحاولات 🍎</button>
+        <p id="syncAttemptIndexMsg" class="hint hidden"></p>
       </div>
     </div>
 
@@ -170,8 +172,7 @@
             <label class="field"><span>🍎 موعد البدء (اختياري)</span><input id="editExamStartAt" type="datetime-local"></label>
             <label class="field"><span>🍎 رابط فيديو حل الامتحان (YouTube — اختياري)</span><input id="editExamSolutionVideoUrl" type="url" placeholder="https://www.youtube.com/watch?v=..."></label>
           </div>
-          <label class="check-field"><input id="editExamShowDetailed" type="checkbox"> <span>🍎 عرض الإجابات التفصيلية للطلبة بعد التسليم</span></label>
-          <p class="hint">مقفولة افتراضيًا. الطالب مش هيشوف الإجابات التفصيلية ولا صور الحلول ولا فيديو الحل إلا لما تفعّلها أنت من هنا وتحفظ التعديل.</p>
+          <p class="hint">الإجابات التفصيلية (إجابة الطالب وصح/غلط والدرجة وفيديو الحل) بتظهر للطالب تلقائيًا أول ما نتيجته تبقى نهائية — من غير الإجابة الصحيحة.</p>
           <h4>النشر لطلبة معينين 🍎</h4>
           <p id="allowedStudentsHint" class="hint">سيبها فاضية = الامتحان متاح لكل طلبة الصف.</p>
           <div id="allowedStudentsList"></div>
@@ -195,9 +196,6 @@
           <label class="field"><span>🍎 صورة السؤال (رابط — اختياري)</span><input id="qImageUrl" type="url" placeholder="https://..."></label>
           <label class="field"><span>🍎 أو رفع صورة صغيرة (اختياري)</span><input id="qImageFile" type="file" accept="image/*"></label>
           <img id="qImagePreview" class="q-preview hidden" alt="معاينة صورة السؤال">
-          <label class="field"><span>🍎 صورة الحل التفصيلي (رابط — اختياري، بتظهر للطالب بعد ما تفعّل عرض الإجابات)</span><input id="qSolutionImageUrl" type="url" placeholder="https://..."></label>
-          <label class="field"><span>🍎 أو رفع صورة الحل (اختياري)</span><input id="qSolutionImageFile" type="file" accept="image/*"></label>
-          <img id="qSolutionImagePreview" class="q-preview hidden" alt="معاينة صورة الحل">
 
           <div id="mcqOptions">
             <p class="hint">اكتب الاختيارات الأربعة وعلّم على الإجابة الصحيحة:</p>
@@ -377,9 +375,9 @@
 </main>
 
 <footer class="footer">
-  <p>امتحانات التفاحة — المستر محمد رمضان (مستر فيزيا) — <span class="version-stamp">v26</span></p>
+  <p>امتحانات التفاحة — المستر محمد رمضان (مستر فيزيا) — <span class="version-stamp">v27</span></p>
 </footer>
 
-<script type="module" src="app.js?v=26"></script>
+<script type="module" src="app.js?v=27"></script>
 </body>
 </html>

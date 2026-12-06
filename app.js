@@ -304,7 +304,6 @@ function bindEvents() {
     $("mcqOptions").style.display = $("qType").value === "mcq" ? "" : "none";
   });
   $("qImageFile").addEventListener("change", previewQuestionImage);
-  $("qSolutionImageFile").addEventListener("change", previewSolutionImage);
   $("addQuestionBtn").addEventListener("click", addQuestion);
   $("bulkImagesFile").addEventListener("change", handleBulkImagesSelection);
   $("saveBulkImagesBtn").addEventListener("click", saveBulkImageQuestions);
@@ -317,6 +316,7 @@ function bindEvents() {
   $("resultsExam").addEventListener("change", renderResults);
   $("saveSettingsBtn").addEventListener("click", saveSettings);
   $("syncLoginIndexBtn").addEventListener("click", syncLoginIndex);
+  $("syncAttemptIndexBtn").addEventListener("click", syncAttemptIndex);
 
   // الامتحان عند الطالب
   $("submitExamBtn").addEventListener("click", () => submitExam(false));
@@ -673,6 +673,39 @@ async function syncLoginIndex() {
   }
 }
 
+// مزامنة فهرس المحاولات من المحاولات المسجلة (مرة واحدة — عشان التسليمات القديمة تتمنع من الدخول التاني)
+async function syncAttemptIndex() {
+  const msg = $("syncAttemptIndexMsg");
+  try {
+    const snap = await getDocs(collection(db, "attempts"));
+    const latest = new Map(); // studentId_examId -> بيانات الفهرس (الأحدث تسليمًا)
+    for (const d of snap.docs) {
+      const a = d.data();
+      if (a.status === "reset" || !a.studentId || !a.examId) continue;
+      const key = attemptIndexId(a.studentId, a.examId);
+      const ts = a.submittedAt?.seconds || 0;
+      const cur = latest.get(key);
+      if (!cur || ts >= cur._ts) {
+        latest.set(key, {
+          studentId: a.studentId, examId: a.examId, attemptId: d.id,
+          submittedAt: a.submittedAt || serverTimestamp(), _ts: ts
+        });
+      }
+    }
+    let n = 0;
+    for (const [key, v] of latest) {
+      const { _ts, ...data } = v;
+      await setDoc(doc(db, "attemptIndex", key), data);
+      n++;
+    }
+    msg.textContent = `اتزامن ${n} محاولة في فهرس المحاولات ✅`;
+    show(msg);
+  } catch (e) {
+    msg.textContent = "حصلت مشكلة: " + e.message;
+    show(msg);
+  }
+}
+
 // ---------- الامتحانات ----------
 async function createExam() {
   const err = $("createExamError"); hide(err);
@@ -687,7 +720,6 @@ async function createExam() {
     title, classId, durationMin,
     startAt: startVal ? new Date(startVal) : null,
     status: "draft",
-    showDetailedAnswers: false,
     solutionVideoUrl: "",
     createdAt: serverTimestamp()
   });
@@ -710,7 +742,7 @@ async function renderExams() {
       <div class="item-main">
         <span class="item-title">${esc(e.title)}</span>
         <span class="status-chip ${e.status === "published" ? "status-published" : "status-draft"}">${e.status === "published" ? "منشور" : "مسودة"}</span>
-        <div class="item-sub">الصف: ${esc(className(e.classId))} — المدة: ${e.durationMin} دقيقة${e.startAt ? " — يبدأ: " + fmtDate(e.startAt) : ""}${e.showDetailedAnswers ? " — الإجابات التفصيلية: مفعّلة 🍎" : ""}</div>
+        <div class="item-sub">الصف: ${esc(className(e.classId))} — المدة: ${e.durationMin} دقيقة${e.startAt ? " — يبدأ: " + fmtDate(e.startAt) : ""}</div>
       </div>
       <div class="item-actions">
         <button class="btn btn-primary btn-small" data-edit-exam="${e.id}" type="button">${e.status === "published" ? "عرض الأسئلة" : "الأسئلة والنشر"}</button>
@@ -756,7 +788,6 @@ async function openExamEditor(examId) {
   $("editExamDuration").value = exam.durationMin;
   $("editExamStartAt").value = exam.startAt?.toDate
     ? new Date(exam.startAt.toDate().getTime() - exam.startAt.toDate().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
-  $("editExamShowDetailed").checked = exam.showDetailedAnswers === true;
   $("editExamSolutionVideoUrl").value = exam.solutionVideoUrl || "";
   allowedStudentSelection = new Set(Array.isArray(exam.allowedStudentIds) ? exam.allowedStudentIds : []);
   await renderAllowedStudents(exam.classId);
@@ -787,7 +818,6 @@ async function saveExamEdit() {
   const allowedStudentIds = [...allowedStudentSelection].filter(id => classStudentIds.has(id));
   await updateDoc(doc(db, "exams", currentExamId), {
     title, classId, durationMin, startAt: startVal ? new Date(startVal) : null,
-    showDetailedAnswers: $("editExamShowDetailed").checked === true,
     solutionVideoUrl, allowedStudentIds
   });
   await renderExams();
@@ -861,7 +891,6 @@ async function renderQuestions() {
         ${q.imageUrl ? `<img class="question-img" src="${esc(q.imageUrl)}" alt="صورة السؤال">` : ""}
         ${q.type === "mcq" ? `<div class="item-sub">${q.options.map((o, j) =>
           `${letters[j]}) ${esc(o)}${j === q.correctIndex ? " ✅" : ""}`).join(" &nbsp; ")}</div>` : ""}
-        ${q.solutionImageUrl ? `<div class="item-sub">🍎 صورة الحل التفصيلي:</div><img class="question-img" src="${esc(q.solutionImageUrl)}" alt="صورة الحل">` : ""}
       </div>
       <div class="item-actions">
         <button class="btn btn-primary btn-small" data-edit-q="${q.id}" type="button">تعديل</button>
@@ -908,23 +937,6 @@ function previewQuestionImage() {
   reader.readAsDataURL(file);
 }
 
-// معاينة صورة الحل التفصيلي (نفس تصغير صورة السؤال: عرض أقصى 900 — JPEG بجودة 0.8)
-let pendingSolutionImageData = "";
-async function previewSolutionImage() {
-  const file = $("qSolutionImageFile").files[0];
-  pendingSolutionImageData = "";
-  hide($("qSolutionImagePreview"));
-  if (!file) return;
-  try {
-    pendingSolutionImageData = await shrinkImageFile(file);
-    $("qSolutionImagePreview").src = pendingSolutionImageData;
-    show($("qSolutionImagePreview"));
-  } catch {
-    pendingSolutionImageData = "";
-    hide($("qSolutionImagePreview"));
-  }
-}
-
 let editingQuestionId = null;
 function editQuestion(q) {
   editingQuestionId = q.id;
@@ -938,10 +950,6 @@ function editQuestion(q) {
   pendingImageData = (q.imageUrl && q.imageUrl.startsWith("data:")) ? q.imageUrl : "";
   if (pendingImageData) { $("qImagePreview").src = pendingImageData; show($("qImagePreview")); }
   else hide($("qImagePreview"));
-  $("qSolutionImageUrl").value = (q.solutionImageUrl && !q.solutionImageUrl.startsWith("data:")) ? q.solutionImageUrl : "";
-  pendingSolutionImageData = (q.solutionImageUrl && q.solutionImageUrl.startsWith("data:")) ? q.solutionImageUrl : "";
-  if (pendingSolutionImageData) { $("qSolutionImagePreview").src = pendingSolutionImageData; show($("qSolutionImagePreview")); }
-  else hide($("qSolutionImagePreview"));
   if (q.type === "mcq") {
     [0, 1, 2, 3].forEach(i => { $("qOpt" + i).value = q.options?.[i] || ""; });
     document.querySelector(`input[name="qCorrect"][value="${q.correctIndex ?? 0}"]`).checked = true;
@@ -956,8 +964,6 @@ function cancelEditQuestion() {
   hide($("cancelEditQBtn"));
   $("qText").value = ""; $("qImageUrl").value = ""; $("qImageFile").value = "";
   pendingImageData = ""; hide($("qImagePreview"));
-  $("qSolutionImageUrl").value = ""; $("qSolutionImageFile").value = "";
-  pendingSolutionImageData = ""; hide($("qSolutionImagePreview"));
   [0, 1, 2, 3].forEach(i => { $("qOpt" + i).value = ""; });
 }
 
@@ -972,12 +978,7 @@ async function addQuestion() {
   if (imageUrl && imageUrl.length > 900000) {
     err.textContent = "الصورة كبيرة أوي. استخدم رابط صورة أو صورة أصغر."; show(err); return;
   }
-  const solutionImageUrl = pendingSolutionImageData || $("qSolutionImageUrl").value.trim();
-  if (solutionImageUrl && solutionImageUrl.length > 900000) {
-    err.textContent = "صورة الحل كبيرة أوي. استخدم رابط صورة أو صورة أصغر."; show(err); return;
-  }
-
-  const data = { examId: currentExamId, type, text, imageUrl, solutionImageUrl, marks, createdAt: serverTimestamp() };
+  const data = { examId: currentExamId, type, text, imageUrl, marks, createdAt: serverTimestamp() };
   if (type === "mcq") {
     const options = [0, 1, 2, 3].map(i => $("qOpt" + i).value.trim());
     if (options.some(o => !o)) { err.textContent = "الاختياري لازم 4 اختيارات كاملة."; show(err); return; }
@@ -994,8 +995,6 @@ async function addQuestion() {
     await addDoc(collection(db, "questions"), data);
     $("qText").value = ""; $("qImageUrl").value = ""; $("qImageFile").value = "";
     pendingImageData = ""; hide($("qImagePreview"));
-    $("qSolutionImageUrl").value = ""; $("qSolutionImageFile").value = "";
-    pendingSolutionImageData = ""; hide($("qSolutionImagePreview"));
     [0, 1, 2, 3].forEach(i => { $("qOpt" + i).value = ""; });
   }
   await renderQuestions();
@@ -1364,11 +1363,18 @@ async function gradeEssay(attempt, question, val, questionsOpt) {
 
 async function resetAttempt(attemptId) {
   if (!confirm("هتفتح المحاولة من جديد للطالب وهتتمسح درجته الحالية. متأكد؟")) return;
+  // نقرأ المحاولة الأول عشان نعرف الطالب والامتحان ونمسح مستند الفهرس
+  let att = null;
+  try { const s = await getDoc(doc(db, "attempts", attemptId)); if (s.exists()) att = s.data(); } catch { /* تجاهل */ }
   await updateDoc(doc(db, "attempts", attemptId), {
     status: "reset", answers: {}, answerImages: {}, essayGrades: {},
     mcqScore: null, finalScore: null, resetAt: serverTimestamp()
   });
   try { await deleteDoc(doc(db, "watchFeed", attemptId)); } catch { /* تجاهل */ }
+  // مسح فهرس المحاولات عشان الطالب يقدر يدخل تاني
+  if (att?.studentId && att?.examId) {
+    try { await deleteDoc(doc(db, "attemptIndex", attemptIndexId(att.studentId, att.examId))); } catch { /* تجاهل */ }
+  }
   await renderResults();
 }
 
@@ -1384,6 +1390,7 @@ async function renderResults() {
   ]);
   const totalMarks = questions.reduce((s, q) => s + q.marks, 0);
   const studentName = (id) => studentsSnap.docs.find(d => d.id === id)?.data().name || "—";
+  const studentCode = (id) => studentsSnap.docs.find(d => d.id === id)?.data().code || "";
   const attempts = attemptsSnap.docs.map(d => ({ id: d.id, ...d.data() }))
     .filter(a => a.status !== "reset")
     .sort((a, b) => (b.finalScore ?? -1) - (a.finalScore ?? -1));
@@ -1396,9 +1403,11 @@ async function renderResults() {
         <div class="item-sub">الاختياري: ${a.mcqScore ?? 0} — المجموع: ${a.finalScore ?? a.mcqScore ?? 0} من ${totalMarks} — سلّم: ${fmtDate(a.submittedAt)} — من ${fmtTime(a.startedAt)} إلى ${fmtTime(a.submittedAt)} — مدة الامتحان: ${fmtDuration(a.durationSec)} — التليفون: ${esc(a.deviceName || "—")}</div>
       </div>
       <div class="item-actions">
+        <button class="btn btn-ghost btn-small" data-answers="${a.id}" type="button">عرض الإجابات 🍎</button>
         <button class="btn btn-primary btn-small" data-regrade="${a.id}" type="button">تعديل التصحيح</button>
         <button class="btn btn-small" data-reset="${a.id}" type="button">إعادة المحاولة 🍎</button>
       </div>
+      <div id="answers-${a.id}"></div>
       <div id="regrade-${a.id}"></div>
     </div>`).join("");
   list.querySelectorAll("[data-reset]").forEach(b =>
@@ -1408,6 +1417,47 @@ async function renderResults() {
       const a = attempts.find(x => x.id === b.dataset.regrade);
       if (a) openRegrade(a, questions);
     }));
+  list.querySelectorAll("[data-answers]").forEach(b =>
+    b.addEventListener("click", () => {
+      const a = attempts.find(x => x.id === b.dataset.answers);
+      if (a) toggleAttemptAnswers(a, questions, studentName, studentCode, totalMarks);
+    }));
+}
+
+// عرض إجابات طالب واحد سؤال سؤال (قراءة بس — من غير أي تعديل أو حفظ)
+function toggleAttemptAnswers(attempt, questions, studentName, studentCode, totalMarks) {
+  const box = $("answers-" + attempt.id);
+  if (!box) return;
+  if (box.innerHTML) { box.innerHTML = ""; return; } // دوسة تانية بتقفل العرض
+  const letters = ["أ", "ب", "ج", "د"];
+  const code = studentCode(attempt.studentId);
+  const header = `<div class="q-student">👤 ${esc(studentName(attempt.studentId))}${code ? " — كود: " + esc(code) : ""} — المجموع: ${attempt.finalScore ?? attempt.mcqScore ?? 0} من ${totalMarks}</div>`;
+  const items = questions.map((q, i) => {
+    const ans = attempt.answers?.[q.id];
+    if (q.type === "mcq") {
+      const ok = ans === q.correctIndex;
+      return `
+      <div class="review-item">
+        <div><strong>س${i + 1}:</strong> ${esc(q.text)} (${q.marks} درجة)</div>
+        ${q.imageUrl ? `<img class="question-img" src="${esc(q.imageUrl)}" alt="صورة السؤال">` : ""}
+        <div>إجابة الطالب: ${ans === undefined ? "(من غير إجابة)" : letters[ans] + ") " + esc(q.options[ans])}</div>
+        <div>الإجابة الصحيحة: ${letters[q.correctIndex]}) ${esc(q.options[q.correctIndex])}</div>
+        <div class="${ok ? "mark-ok" : "mark-bad"}">${ok ? "✅ صح" : "❌ غلط"} — ${ok ? q.marks : 0} من ${q.marks}</div>
+      </div>`;
+    }
+    const grade = attempt.essayGrades?.[q.id];
+    const hasText = typeof ans === "string" && ans.trim() !== "";
+    const ansImg = attempt.answerImages?.[q.id];
+    return `
+    <div class="review-item">
+      <div><strong>س${i + 1} (مقالي):</strong> ${esc(q.text)} (${q.marks} درجة)</div>
+      ${q.imageUrl ? `<img class="question-img" src="${esc(q.imageUrl)}" alt="صورة السؤال">` : ""}
+      <div>إجابة الطالب: ${hasText ? esc(ans) : (ansImg ? "(صورة)" : "سابها فاضية")}</div>
+      ${ansImg ? `<img class="question-img" src="${esc(ansImg)}" alt="صورة حل الطالب">` : ""}
+      <div class="${grade === undefined ? "mark-pending" : "mark-ok"}">${grade === undefined ? "⏳ لسه ما اتصححش" : `الدرجة: ${grade} من ${q.marks}`}</div>
+    </div>`;
+  }).join("");
+  box.innerHTML = `<div class="regrade-panel">${header}<div class="review-list">${items}</div></div>`;
 }
 
 function openRegrade(attempt, questions) {
@@ -1486,6 +1536,18 @@ async function enterStudent() {
   refreshPushButton($("studentPushBtn"), $("studentPushStatus"), session.studentId, session.classId);
 }
 
+// فهرس المحاولات: مستند لكل طالب+امتحان اتسلّم، مربوط بالطالب نفسه (studentId)
+// مش بهوية المتصفح (uid) — عشان المنع يشتغل حتى من جهاز أو متصفح مختلف.
+// وجود المستند = الطالب سلّم خلاص؛ المستر بيمسحه لما يعمل «إعادة المحاولة».
+function attemptIndexId(studentId, examId) { return `${studentId}_${examId}`; }
+async function getAttemptIndex(studentId, examId) {
+  if (!studentId || !examId) return null;
+  try {
+    const snap = await getDoc(doc(db, "attemptIndex", attemptIndexId(studentId, examId)));
+    return snap.exists() ? snap.data() : null;
+  } catch { return null; }
+}
+
 async function renderStudentExams() {
   const [exams, attemptsSnap] = await Promise.all([
     getExams(),
@@ -1495,19 +1557,28 @@ async function renderStudentExams() {
   const now = new Date();
   const mine = exams.filter(e => e.classId === session.classId && examVisibleToStudent(e, session.studentId));
 
+  // فهرس المحاولات (مربوط بالطالب نفسه): بيمنع الدخول التاني حتى من جهاز/متصفح مختلف
+  const indexByExam = new Map();
+  await Promise.all(mine.map(async (e) => {
+    const idx = await getAttemptIndex(session.studentId, e.id);
+    if (idx) indexByExam.set(e.id, idx);
+  }));
+
   $("studentExamsList").innerHTML = mine.map(e => {
     const attempt = attempts.find(a => a.examId === e.id && a.status !== "reset");
+    const idx = indexByExam.get(e.id);
     const startAt = e.startAt ? (e.startAt.toDate ? e.startAt.toDate() : new Date(e.startAt)) : null;
     const notYet = startAt && startAt > now;
     let action = "";
     if (attempt) action = `<button class="btn btn-primary btn-small" data-result="${attempt.id}" type="button">عرض النتيجة</button>`;
+    else if (idx) action = `<span class="status-chip status-done">سلّمت الامتحان</span>`;
     else if (notYet) action = `<span class="status-chip status-pending">يبدأ ${fmtDate(startAt)}</span>`;
     else action = `<button class="btn btn-green btn-small" data-start="${e.id}" type="button">ابدأ الامتحان</button>`;
     return `
     <div class="list-item">
       <div class="item-main">
         <span class="item-title">${esc(e.title)}</span>
-        <div class="item-sub">المدة: ${e.durationMin} دقيقة${attempt ? " — " + (attempt.status === "graded" ? "الدرجة: " + attempt.finalScore : "سلّمت، مستني تصحيح المقالي") : ""}</div>
+        <div class="item-sub">المدة: ${e.durationMin} دقيقة${attempt ? " — " + (attempt.status === "graded" ? "الدرجة: " + attempt.finalScore : "سلّمت، مستني تصحيح المقالي") : (idx ? " — سلّمت الامتحان ده قبل كده" : "")}</div>
       </div>
       <div class="item-actions">${action}</div>
     </div>`;
@@ -1543,6 +1614,8 @@ async function startExam(examId) {
   const existing = await getDocs(query(collection(db, "attempts"),
     where("uid", "==", session.uid), where("examId", "==", examId)));
   if (existing.docs.some(d => d.data().status !== "reset")) { showError("انت سلّمت الامتحان ده قبل كده، والدخول مرة واحدة بس."); return; }
+  // نفس الحاجز مربوط بالطالب نفسه (studentId) — بيشتغل حتى لو فتح من جهاز/متصفح تاني
+  if (await getAttemptIndex(session.studentId, examId)) { showError("انت سلّمت الامتحان ده قبل كده، والدخول مرة واحدة بس."); return; }
 
   const examSnap = await getDoc(doc(db, "exams", examId));
   if (!examSnap.exists()) { showError("الامتحان مش موجود."); return; }
@@ -1932,6 +2005,14 @@ async function submitExam(auto) {
       await showResult(dupDoc.id);
       return;
     }
+    // نفس الحاجز مربوط بالطالب نفسه (studentId) — بيمنع التسليم التاني من جهاز/متصفح مختلف
+    const idxData = await getAttemptIndex(session.studentId, examId);
+    if (idxData) {
+      stopExamRun();
+      showError("انت سلّمت الامتحان ده قبل كده.");
+      if (idxData.attemptId) { try { await showResult(idxData.attemptId); } catch { /* النتيجة اتسلمت من جهاز تاني */ } }
+      return;
+    }
     // المقالي الفاضي تمامًا (لا نص ولا صورة) بيتصحح صفر مباشرة ومبيستناش تصحيح المستر
     const essayGrades = {};
     let pendingEssays = 0;
@@ -1963,6 +2044,14 @@ async function submitExam(auto) {
       submittedAt: serverTimestamp()
     });
     attemptId = ref.id;
+
+    // فهرس المحاولات: تسجيل إن الطالب ده سلّم الامتحان ده (مربوط بالطالب مش بالمتصفح)
+    try {
+      await setDoc(doc(db, "attemptIndex", attemptIndexId(session.studentId, examId)), {
+        studentId: session.studentId, examId, attemptId: ref.id,
+        submittedAt: serverTimestamp()
+      });
+    } catch { /* التسليم نفسه نجح — الفهرس مش شرط */ }
 
     // تنبيه تصحيح المقالي (watchFeed) — بيقراه فحص التنبيه الدوري
     if (pendingEssays > 0) {
@@ -2033,8 +2122,8 @@ async function showResult(attemptId) {
   $("resultTitle").textContent = "نتيجتك في «" + exam.title + "»";
   const isFinal = attempt.status === "graded";
 
-  // الإجابات التفصيلية بتظهر فقط لو المدرس فعّلها للامتحان ده — من غير تفعيل، المراجعة ما بتتبنيش أصلًا
-  const showDetailed = exam.showDetailedAnswers === true;
+  // الإجابات التفصيلية بتظهر تلقائيًا أول ما النتيجة تبقى نهائية (المحاولة اتصححت كلها) — من غير تفعيل من المدرس
+  const showDetailed = isFinal;
   const studentLine = `👤 ${esc(session?.name || attempt.studentName || "")}${session?.code ? " — كود: " + esc(session.code) : ""}`;
   let reviewHtml = "";
   if (showDetailed) {
@@ -2057,9 +2146,7 @@ async function showResult(attemptId) {
           <div class="q-student">${studentLine}</div>
           ${q.imageUrl ? `<img class="question-img" src="${esc(q.imageUrl)}" alt="صورة السؤال">` : ""}
           <div>إجابتك: ${ans === undefined ? "(من غير إجابة)" : letters[ans] + ") " + esc(q.options[ans])}</div>
-          <div>الإجابة الصحيحة: ${letters[q.correctIndex]}) ${esc(q.options[q.correctIndex])}</div>
           <div class="${ok ? "mark-ok" : "mark-bad"}">${ok ? "✅ صح" : "❌ غلط"} — ${ok ? q.marks : 0} من ${q.marks}</div>
-          ${q.solutionImageUrl ? `<div>🍎 الحل التفصيلي:</div><img class="question-img" src="${esc(q.solutionImageUrl)}" alt="صورة الحل">` : ""}
         </div>`;
       }
       const grade = attempt.essayGrades?.[q.id];
@@ -2071,7 +2158,6 @@ async function showResult(attemptId) {
         <div>إجابتك: ${esc(ans || "(من غير إجابة نصية)")}</div>
         ${attempt.answerImages?.[q.id] ? `<img class="question-img" src="${esc(attempt.answerImages[q.id])}" alt="صورة حلك">` : ""}
         <div class="${grade === undefined ? "mark-pending" : "mark-ok"}">${grade === undefined ? "⏳ مستني تصحيح المستر" : `الدرجة: ${grade} من ${q.marks}`}</div>
-        ${q.solutionImageUrl ? `<div>🍎 الحل التفصيلي:</div><img class="question-img" src="${esc(q.solutionImageUrl)}" alt="صورة الحل">` : ""}
       </div>`;
     }).join("");
     reviewHtml = `<div id="detailedReview" class="review-list hidden">${videoHtml}${review}</div>`;
