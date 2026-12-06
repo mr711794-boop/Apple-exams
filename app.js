@@ -1362,37 +1362,32 @@ async function gradeEssay(attempt, question, val, questionsOpt) {
 }
 
 async function resetAttempt(attemptId) {
-  if (!confirm("هتفتح المحاولة من جديد للطالب وهتتمسح درجته الحالية. متأكد؟")) return;
-  // نقرأ المحاولة الأول عشان نعرف الطالب والامتحان ونمسح مستند الفهرس
+  if (!confirm("هتفتح المحاولة من جديد للطالب، وهتتمسح درجته الحالية وهيتلغي تصحيح المقالي المستني. متأكد؟")) return;
+  // نقرأ المحاولة الأول عشان نعرف الطالب والامتحان
   let att = null;
   try { const s = await getDoc(doc(db, "attempts", attemptId)); if (s.exists()) att = s.data(); } catch { /* تجاهل */ }
-  await updateDoc(doc(db, "attempts", attemptId), {
+  const resetData = {
     status: "reset", answers: {}, answerImages: {}, essayGrades: {},
     mcqScore: null, finalScore: null, resetAt: serverTimestamp()
-  });
-  try { await deleteDoc(doc(db, "watchFeed", attemptId)); } catch { /* تجاهل */ }
-  // فهرس المحاولات: لو لسه في محاولة تانية مش reset لنفس الطالب+الامتحان، الفهرس يفضل
-  // موجود وبيشاور على أحدث محاولة باقية (الطالب سلّم فعلًا — ما ينفعش يبدأ من جديد).
-  // لو مفيش محاولات باقية، نمسح الفهرس عشان الطالب يقدر يدخل تاني.
+  };
   if (att?.studentId && att?.examId) {
+    // إعادة المحاولة بتلغي كل محاولات الطالب في الامتحان ده (مش المحاولة اللي اتداس عليها بس)
+    // عشان تصحيح المقالي المستني يتلغي خالص حتى لو في محاولة قديمة تانية
     try {
-      const restSnap = await getDocs(query(collection(db, "attempts"),
+      const allSnap = await getDocs(query(collection(db, "attempts"),
         where("studentId", "==", att.studentId), where("examId", "==", att.examId)));
-      const remaining = restSnap.docs
-        .map(d => ({ id: d.id, ...d.data() }))
-        .filter(a => a.status !== "reset")
-        .sort((a, b) => (b.submittedAt?.seconds || 0) - (a.submittedAt?.seconds || 0));
-      const indexRef = doc(db, "attemptIndex", attemptIndexId(att.studentId, att.examId));
-      if (remaining.length > 0) {
-        const latest = remaining[0];
-        await setDoc(indexRef, {
-          studentId: att.studentId, examId: att.examId, attemptId: latest.id,
-          submittedAt: latest.submittedAt || serverTimestamp()
-        });
-      } else {
-        await deleteDoc(indexRef);
+      const toReset = allSnap.docs.filter(d => d.data().status !== "reset");
+      for (const d of toReset) {
+        await updateDoc(doc(db, "attempts", d.id), resetData);
+        try { await deleteDoc(doc(db, "watchFeed", d.id)); } catch { /* تجاهل */ }
       }
+      // مفيش أي محاولة باقية — نمسح فهرس المحاولات عشان الطالب يقدر يدخل من جديد
+      try { await deleteDoc(doc(db, "attemptIndex", attemptIndexId(att.studentId, att.examId))); } catch { /* تجاهل */ }
     } catch { /* تجاهل */ }
+  } else {
+    // لو معرفناش الطالب/الامتحان، نعمل reset للمحاولة دي بس (السلوك القديم)
+    await updateDoc(doc(db, "attempts", attemptId), resetData);
+    try { await deleteDoc(doc(db, "watchFeed", attemptId)); } catch { /* تجاهل */ }
   }
   await renderResults();
 }
@@ -1668,6 +1663,8 @@ async function startExam(examId) {
     answerImages: {},
     violations: 0,
     pickingImage: false,
+    pickingSince: 0,
+    hideTimer: null,
     startedAtMs: Date.now(),
     deadline: Date.now() + exam.durationMin * 60 * 1000,
     timerId: null,
@@ -1704,12 +1701,29 @@ function blockCopy(e) { e.preventDefault(); }
 function onVisibilityChange() {
   if (!examRun || examRun.submitted) return;
   if (document.visibilityState === "hidden") {
-    // استثناء وحيد: فتح الكاميرا/المعرض من خيار تصوير إجابة المقالي
-    if (examRun.pickingImage) return;
+    // استثناء وحيد: فتح الكاميرا/المعرض من خيار تصوير إجابة المقالي —
+    // فترة سماح 3 دقائق من لحظة الضغط على زرار التصوير (أحداث hidden المتكررة
+    // أثناء التصوير/التأكيد/المعالجة ما بتسلّمش الامتحان، وبعدها بيرجع المنع الطبيعي)
+    if (examRun.pickingImage && Date.now() - examRun.pickingSince < 180000) return;
+    // فترة سماح 15 ثانية قبل التسليم التلقائي: فقدان التركيز اللحظي (إشعار/مكالمة)
+    // ما يقفلش الامتحان، لكن الخروج الحقيقي (لسه بره بعد 15 ثانية) بيسلّم تلقائيًا.
+    // أحداث hidden المتكررة ما بتعملش مؤقتات متراكبة — المهلة الأصلية بتفضل زي ما هي.
+    if (examRun.hideTimer) return;
     const warn = $("violationsWarn");
-    warn.textContent = "خرجت من شاشة الامتحان — بيتم تسليم الامتحان تلقائيًا دلوقتي منعًا للغش.";
+    warn.textContent = "خرجت من شاشة الامتحان — لو ما رجعتش خلال 15 ثانية هيتم التسليم تلقائيًا منعًا للغش.";
     show(warn);
-    submitExam(true);
+    examRun.hideTimer = setTimeout(() => {
+      if (!examRun || examRun.submitted) return;
+      examRun.hideTimer = null;
+      submitExam(true);
+    }, 15000);
+  } else if (document.visibilityState === "visible") {
+    // رجع للشاشة خلال المهلة — نلغي التسليم التلقائي والامتحان يكمل عادي
+    if (examRun.hideTimer) {
+      clearTimeout(examRun.hideTimer);
+      examRun.hideTimer = null;
+      hide($("violationsWarn"));
+    }
   }
 }
 
@@ -1778,15 +1792,23 @@ function renderExamQuestions() {
   $("examQuestions").querySelectorAll("[data-essay]").forEach(t =>
     t.addEventListener("input", () => { examRun.answers[t.dataset.essay] = t.value; }));
   $("examQuestions").querySelectorAll("[data-essay-img]").forEach(inp => {
-    inp.addEventListener("click", () => { examRun.pickingImage = true; });
+    // استثناء الكاميرا/المعرض بفترة سماح زمنية: الضغطة بتفتح نافذة 3 دقائق،
+    // وبعد اختيار الصورة أو إلغاء الاختيار بنجدد الوقت ونقفل العلم بعد 3 ثوانٍ
+    // (عشان أحداث hidden اللي بتيجي متأخرة أثناء معالجة الصورة ما تسلّمش الامتحان)
+    const schedulePickingClear = () => {
+      examRun.pickingSince = Date.now();
+      const since = examRun.pickingSince;
+      setTimeout(() => { if (examRun && examRun.pickingSince === since) examRun.pickingImage = false; }, 3000);
+    };
+    inp.addEventListener("click", () => { examRun.pickingImage = true; examRun.pickingSince = Date.now(); });
     inp.addEventListener("change", () => {
       handleEssayImage(inp);
-      setTimeout(() => { if (examRun) examRun.pickingImage = false; }, 1500);
+      schedulePickingClear();
     });
+    inp.addEventListener("cancel", schedulePickingClear);
   });
   window.addEventListener("focus", () => {
     document.body.classList.remove("exam-blur");
-    setTimeout(() => { if (examRun) examRun.pickingImage = false; }, 1500);
   });
   window.addEventListener("blur", () => {
     if (examRun && !examRun.submitted) document.body.classList.add("exam-blur");
@@ -2002,6 +2024,7 @@ function solveEquation() {
 }
 function stopExamRun() {
   if (examRun?.timerId) clearInterval(examRun.timerId);
+  if (examRun?.hideTimer) clearTimeout(examRun.hideTimer);
   examRun = null;
   document.body.classList.remove("no-copy");
   document.removeEventListener("contextmenu", blockCopy);
@@ -2016,6 +2039,7 @@ async function submitExam(auto) {
   if (!examRun || examRun.submitted) return;
   if (!auto && !confirm("متأكد إنك عايز تسلّم الامتحان؟ مش هتقدر تدخله تاني.")) return;
   examRun.submitted = true;
+  if (examRun.hideTimer) { clearTimeout(examRun.hideTimer); examRun.hideTimer = null; }
   const { examId, exam, questions, answers } = examRun;
 
   // تصحيح تلقائي للاختياري
