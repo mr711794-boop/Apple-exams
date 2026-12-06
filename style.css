@@ -264,7 +264,49 @@ textarea { resize: vertical; }
 .bulk-correct { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
 .bulk-letter { display: inline-flex; gap: 5px; align-items: center; font-size: 1rem; }
 .bulk-letter input[type="radio"] { width: 20px; height: 20px; accent-color: var(--leaf-green); }
-.question-img { max-width: 100%; border-radius: 10px; margin: 8px 0; border: 1px solid var(--card-border); }
+.question-img { display: block; width: 100%; height: auto; border-radius: 10px; margin: 8px 0; border: 1px solid var(--card-border); cursor: zoom-in; }
+
+/* ---------- تكبير صورة السؤال (نافذة داخل الصفحة) ---------- */
+.img-zoom-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: rgba(10, 8, 6, 0.94);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 56px 8px 24px;
+  box-sizing: border-box;
+  cursor: zoom-out;
+}
+.img-zoom-overlay img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+  background: #fff;
+}
+.img-zoom-close {
+  position: fixed;
+  top: 12px;
+  inset-inline-end: 12px;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.92);
+  color: #222;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+  z-index: 201;
+}
+.img-zoom-hint {
+  color: #f3e9d7;
+  text-align: center;
+  font-size: 0.9rem;
+  margin: 12px 0 0;
+}
 
 /* ---------- شاشة الامتحان ---------- */
 .exam-head {

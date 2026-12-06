@@ -322,6 +322,14 @@ function bindEvents() {
   $("submitExamBtn").addEventListener("click", () => submitExam(false));
   $("timerToggleBtn").addEventListener("click", toggleTimerVisibility);
   $("calcToggle").addEventListener("click", () => $("calcPanel").classList.toggle("hidden"));
+  // تكبير صورة السؤال بالضغط عليها — بيشتغل في الامتحان والمراجعة وتصحيح المقالي وعرض الإجابات
+  document.addEventListener("click", (e) => {
+    const overlay = $("imgZoomOverlay");
+    if (overlay && !overlay.classList.contains("hidden")) { closeImageZoom(); return; }
+    const img = e.target.closest?.(".question-img");
+    if (img && img.getAttribute("src") && !img.classList.contains("hidden")) openImageZoom(img.src);
+  });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeImageZoom(); });
   document.querySelectorAll("[data-k]").forEach(b =>
     b.addEventListener("click", () => calcKey(b.dataset.k, b)));
   $("calcModeCalc").addEventListener("click", () => {
@@ -910,6 +918,27 @@ async function renderQuestions() {
     }));
 }
 
+// تحويل صورة السؤال لـ data-URL بأفضل جودة ممكنة عشان النص يفضل مقروء
+// (عرض أقصى 2400 — JPEG بجودة 0.88) مع تخفيض تدريجي للجودة/العرض
+// لو الحجم عدّى حد مستند Firestore (950 ألف حرف)
+const QUESTION_IMAGE_MAX = 950000;
+function questionImageDataUrl(img) {
+  const attempts = [
+    [2400, 0.88], [2400, 0.8], [2000, 0.82], [1600, 0.82], [1280, 0.78], [1024, 0.72], [900, 0.65]
+  ];
+  let out = "";
+  for (const [maxW, quality] of attempts) {
+    const scale = Math.min(1, maxW / img.width);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+    out = canvas.toDataURL("image/jpeg", quality);
+    if (out.length <= QUESTION_IMAGE_MAX) break;
+  }
+  return out;
+}
+
 // معاينة صورة السؤال المرفوعة
 let pendingImageData = "";
 function previewQuestionImage() {
@@ -921,14 +950,7 @@ function previewQuestionImage() {
   reader.onload = () => {
     const img = new Image();
     img.onload = () => {
-      // تصغير الصورة عشان حجم المستند في Firestore يفضل صغير
-      const maxW = 900;
-      const scale = Math.min(1, maxW / img.width);
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.round(img.width * scale);
-      canvas.height = Math.round(img.height * scale);
-      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
-      pendingImageData = canvas.toDataURL("image/jpeg", 0.8);
+      pendingImageData = questionImageDataUrl(img);
       $("qImagePreview").src = pendingImageData;
       show($("qImagePreview"));
     };
@@ -975,7 +997,7 @@ async function addQuestion() {
   const marks = parseFloat($("qMarks").value);
   const imageUrl = pendingImageData || $("qImageUrl").value.trim();
   if ((!text && !imageUrl) || !marks || marks <= 0) { err.textContent = "اكتب نص السؤال أو أضف صورة، وحدد الدرجة."; show(err); return; }
-  if (imageUrl && imageUrl.length > 900000) {
+  if (imageUrl && imageUrl.length > 950000) {
     err.textContent = "الصورة كبيرة أوي. استخدم رابط صورة أو صورة أصغر."; show(err); return;
   }
   const data = { examId: currentExamId, type, text, imageUrl, marks, createdAt: serverTimestamp() };
@@ -1001,7 +1023,8 @@ async function addQuestion() {
 }
 
 // ---------- رفع صور أسئلة بالجملة ----------
-// تصغير صورة ملف بنفس طريقة صورة السؤال الواحد (عرض أقصى 900 — JPEG بجودة 0.8)
+// تصغير صورة ملف بنفس طريقة صورة السؤال الواحد (questionImageDataUrl —
+// عرض أقصى 2400 بجودة 0.88 مع تخفيض تدريجي عند الحاجة)
 function shrinkImageFile(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -1009,22 +1032,30 @@ function shrinkImageFile(file) {
     reader.onload = () => {
       const img = new Image();
       img.onerror = () => reject(new Error("image"));
-      img.onload = () => {
-        const maxW = 900;
-        const scale = Math.min(1, maxW / img.width);
-        const canvas = document.createElement("canvas");
-        canvas.width = Math.round(img.width * scale);
-        canvas.height = Math.round(img.height * scale);
-        canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL("image/jpeg", 0.8));
-      };
+      img.onload = () => resolve(questionImageDataUrl(img));
       img.src = reader.result;
     };
     reader.readAsDataURL(file);
   });
 }
 
-const BULK_IMAGE_MAX = 900000;    // نفس حد حجم الصورة الواحدة في addQuestion
+// ---------- تكبير صورة السؤال (نافذة داخل نفس الصفحة) ----------
+// الضغط على أي صورة سؤال بيفتحها كبيرة على الشاشة كلها، والضغط في أي مكان بيقفلها.
+// نافذة DOM داخلية بس — من غير تنقّل ولا نافذة جديدة، فما بتفعّلش حماية الخروج من الامتحان.
+function openImageZoom(src) {
+  const overlay = $("imgZoomOverlay");
+  const big = $("imgZoomImg");
+  if (!overlay || !big || !src) return;
+  big.src = src;
+  overlay.scrollTop = 0;
+  show(overlay);
+}
+function closeImageZoom() {
+  const overlay = $("imgZoomOverlay");
+  if (overlay) hide(overlay);
+}
+
+const BULK_IMAGE_MAX = 950000;    // نفس حد حجم الصورة الواحدة في addQuestion
 const BULK_TOTAL_MAX = 25000000;  // حد الحجم الكلي لكل الصور مجتمعة (حروف base64)
 let bulkImageItems = [];          // { dataUrl, tooBig, failed, marks, type, correctIndex }
 
