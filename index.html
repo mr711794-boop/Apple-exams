@@ -6,7 +6,7 @@
 <title>امتحانات التفاحة — المستر محمد رمضان</title>
 <meta name="description" content="منصة امتحانات المستر محمد رمضان (مستر فيزيا) لطلبة السنتر والمنصة">
 <link rel="icon" href="logo.jpg?v=3">
-<link rel="stylesheet" href="style.css?v=43">
+<link rel="stylesheet" href="style.css?v=44">
 </head>
 <body>
 
@@ -43,7 +43,7 @@
   <section id="loginScreen" class="screen hidden">
     <div class="login-hero">
       <div class="hero-video-wrap">
-        <video id="heroVideo" class="hero-logo hero-video" src="intro-video.mp4?v=43" poster="logo.jpg?v=3" autoplay muted playsinline loop preload="auto" aria-label="شعار MR التفاحة"></video>
+        <video id="heroVideo" class="hero-logo hero-video" src="intro-video.mp4?v=44" poster="logo.jpg?v=3" autoplay muted playsinline loop preload="auto" aria-label="شعار MR التفاحة"></video>
       </div>
       <script>
       (function () {
@@ -102,6 +102,7 @@
       <button class="tab" data-tab="examsTab" type="button">الامتحانات</button>
       <button class="tab" data-tab="gradingTab" type="button">تصحيح المقالي <span id="gradingBadge" class="badge hidden">0</span></button>
       <button class="tab" data-tab="resultsTab" type="button">النتائج</button>
+      <button class="tab" data-tab="weeklyTab" type="button">التقرير الأسبوعي 🍎</button>
       <button class="tab" data-tab="notificationsTab" type="button">الإشعارات</button>
       <button class="tab" data-tab="settingsTab" type="button">الإعدادات</button>
     </nav>
@@ -272,7 +273,25 @@
       <div class="card">
         <h3>نتائج الطلبة</h3>
         <label class="field"><span>🍎 الامتحان</span><select id="resultsExam"></select></label>
+        <button id="notTakenBtn" class="btn btn-primary" type="button">الطلبة اللي ممتحنتش 🍎</button>
+        <div id="notTakenPanel" class="hidden"></div>
         <div id="resultsList" class="list"></div>
+      </div>
+    </div>
+
+    <!-- تبويب التقرير الأسبوعي -->
+    <div id="weeklyTab" class="tab-panel hidden">
+      <div class="card">
+        <h3>التقرير الأسبوعي 🍎</h3>
+        <div class="row">
+          <button id="weekCurrentBtn" class="btn btn-primary btn-small" type="button">الأسبوع ده</button>
+          <button id="weekPrevBtn" class="btn btn-ghost btn-small" type="button">الأسبوع اللي فات</button>
+        </div>
+        <p id="weeklyRangeLabel" class="hint"></p>
+        <button id="copyWeeklyBtn" class="btn btn-primary btn-small" type="button">نسخ التقرير 📋</button>
+        <span id="copyWeeklyMsg" class="success-text hidden">اتنسخ ✅</span>
+        <div id="weeklyChartWrap"></div>
+        <div id="weeklyReportList" class="list"></div>
       </div>
     </div>
 
@@ -409,7 +428,7 @@
 </main>
 
 <footer class="footer">
-  <p>امتحانات التفاحة — المستر محمد رمضان (مستر فيزيا) — <span class="version-stamp">v43</span></p>
+  <p>امتحانات التفاحة — المستر محمد رمضان (مستر فيزيا) — <span class="version-stamp">v44</span></p>
 </footer>
 
 <!-- تكبير صورة السؤال: نافذة داخل نفس الصفحة (من غير تنقّل ولا نافذة جديدة) -->
@@ -419,6 +438,6 @@
   <p class="img-zoom-hint">دوس في أي مكان للإغلاق 🍎</p>
 </div>
 
-<script type="module" src="app.js?v=43"></script>
+<script type="module" src="app.js?v=44"></script>
 </body>
 </html>
