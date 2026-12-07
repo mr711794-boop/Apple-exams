@@ -607,6 +607,42 @@ export function decideVisibleEvent({ pickingImage, pickingEndedWhileHidden, hide
 export function shieldWatchdogDue(pickingSince, nowMs) {
   return nowMs - pickingSince >= CAMERA_SHIELD_MAX_MS;
 }
+
+// ---------- v45: صور الحل (pure — للاختبارات) ----------
+// صور حل الامتحان بتتخزن data-URLs في مستند الامتحان نفسه، فمجموعها لازم
+// يفضل أقل من حد مستند Firestore (1MB) بأمان — مع ترك مساحة لباقي حقول المستند.
+export const SOLUTION_IMAGES_MAX_COUNT = 6;       // أقصى عدد صور حل لامتحان واحد
+export const SOLUTION_IMAGES_TOTAL_MAX = 700000;  // أقصى مجموع حروف صور الحل (حوالي 680KB)
+export const SOLUTION_IMAGE_MIN_BUDGET = 60000;   // أقل ميزانية تستاهل تصغير صورة ليها
+// هل صورة حل جديدة بالحجم ده تتقبل في القايمة الحالية؟ (عدد + حجم كلي)
+export function solutionImagesAccept(current, candidateLen) {
+  const list = Array.isArray(current) ? current : [];
+  if (list.length >= SOLUTION_IMAGES_MAX_COUNT) return false;
+  const total = list.reduce((s, x) => s + String(x || "").length, 0);
+  return total + candidateLen <= SOLUTION_IMAGES_TOTAL_MAX;
+}
+// من قايمة أطوال مرشحين، خد اللي يدخلوا بالترتيب والباقي يتخطى — نقي للاختبار
+export function solutionImagesPick(currentLens, candidateLens) {
+  const kept = [...(Array.isArray(currentLens) ? currentLens : [])];
+  let skipped = 0;
+  for (const len of candidateLens) {
+    const total = kept.reduce((s, x) => s + x, 0);
+    if (kept.length < SOLUTION_IMAGES_MAX_COUNT && total + len <= SOLUTION_IMAGES_TOTAL_MAX) kept.push(len);
+    else skipped++;
+  }
+  return { kept, skipped };
+}
+// صور/فيديو الحل بتظهر للطالب بعد النتيجة النهائية بس (المحاولة graded)
+export function shouldShowSolutionMedia(attemptStatus) {
+  return attemptStatus === "graded";
+}
+// صورة حل سؤال واحدة: رجّعها بس لو data-URL صورة صالح، وإلا فاضية
+export function validSolutionImage(v) {
+  return typeof v === "string" && v.startsWith("data:image/") ? v : "";
+}
+export function validSolutionImages(arr) {
+  return (Array.isArray(arr) ? arr : []).filter(v => typeof v === "string" && v.startsWith("data:image/"));
+}
 // ============================================================
 // نهاية الكود المضمّن
 // ============================================================
@@ -1019,6 +1055,8 @@ function bindEvents() {
     $("mcqOptions").style.display = $("qType").value === "mcq" ? "" : "none";
   });
   $("qImageFile").addEventListener("change", previewQuestionImage);
+  $("qSolutionImageFile").addEventListener("change", previewQuestionSolutionImage); // v45
+  $("removeSolutionImageBtn").addEventListener("click", removeQuestionSolutionImage); // v45
   $("addQuestionBtn").addEventListener("click", addQuestion);
   $("bulkImagesFile").addEventListener("change", handleBulkImagesSelection);
   $("saveBulkImagesBtn").addEventListener("click", saveBulkImageQuestions);
@@ -1076,6 +1114,7 @@ function bindEvents() {
     ["eqA","eqB","eqC"].forEach(id => $(id).classList.toggle("hidden", sys));
   });
   $("saveExamEditBtn").addEventListener("click", saveExamEdit);
+  $("editExamSolutionImages").addEventListener("change", handleExamSolutionImagesSelection); // v45: صور حل الامتحان
   $("cancelEditQBtn").addEventListener("click", cancelEditQuestion);
   $("backToExamsBtn").addEventListener("click", enterStudent);
   $("cancelAutoReentryBtn").addEventListener("click", () => {
@@ -1602,6 +1641,7 @@ async function createExam() {
     startAt: startVal ? new Date(startVal) : null,
     status: "draft",
     solutionVideoUrl: "",
+    solutionImages: [], // v45: صور حل الامتحان (بتظهر بعد النتيجة النهائية بس)
     createdAt: serverTimestamp()
   });
   $("examTitle").value = ""; $("examStartAt").value = "";
@@ -1684,6 +1724,9 @@ async function openExamEditor(examId) {
   $("editExamStartAt").value = exam.startAt?.toDate
     ? new Date(exam.startAt.toDate().getTime() - exam.startAt.toDate().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
   $("editExamSolutionVideoUrl").value = exam.solutionVideoUrl || "";
+  // v45: صور حل الامتحان — حمّل الصور المحفوظة في المحرر
+  pendingSolutionImages = validSolutionImages(exam.solutionImages);
+  renderExamSolutionImages();
   allowedStudentSelection = new Set(Array.isArray(exam.allowedStudentIds) ? exam.allowedStudentIds : []);
   await renderAllowedStudents(exam.classId);
   cancelEditQuestion();
@@ -1720,10 +1763,70 @@ async function saveExamEdit() {
   const allowedStudentIds = await computeAllowedStudentIds(classId);
   await updateDoc(doc(db, "exams", currentExamId), {
     title, classId, durationMin, startAt: startVal ? new Date(startVal) : null,
-    solutionVideoUrl, allowedStudentIds
+    solutionVideoUrl, allowedStudentIds,
+    solutionImages: pendingSolutionImages // v45: صور حل الامتحان
   });
   await renderExams();
   await openExamEditor(currentExamId);
+}
+
+// ---------- v45: صور حل الامتحان ----------
+let pendingSolutionImages = []; // data-URLs لصور حل الامتحان في المحرر الحالي
+function renderExamSolutionImages() {
+  const list = $("examSolutionImagesList");
+  if (!list) return;
+  list.innerHTML = pendingSolutionImages.map((src, i) => `
+    <div class="sol-thumb">
+      <img src="${esc(src)}" alt="صورة حل ${i + 1}">
+      <button class="btn btn-danger btn-small" data-sol-del="${i}" type="button">حذف</button>
+    </div>`).join("");
+  list.querySelectorAll("[data-sol-del]").forEach(b =>
+    b.addEventListener("click", () => {
+      pendingSolutionImages.splice(parseInt(b.dataset.solDel, 10), 1);
+      renderExamSolutionImages();
+    }));
+  const totalKB = Math.round(pendingSolutionImages.reduce((s, x) => s + x.length, 0) * 0.75 / 1024);
+  $("examSolutionImagesStatus").textContent = pendingSolutionImages.length
+    ? `عدد الصور: ${pendingSolutionImages.length} من ${SOLUTION_IMAGES_MAX_COUNT} — الحجم التقريبي: ${totalKB} كيلوبايت.`
+    : "";
+}
+async function handleExamSolutionImagesSelection() {
+  const input = $("editExamSolutionImages");
+  const files = Array.from(input.files || []);
+  input.value = "";
+  if (!files.length) return;
+  const status = $("examSolutionImagesStatus");
+  let skipped = 0;
+  for (let i = 0; i < files.length; i++) {
+    status.textContent = `بيجهّز الصور... ${i}/${files.length}`;
+    try {
+      const totalSoFar = pendingSolutionImages.reduce((s, x) => s + x.length, 0);
+      const budget = SOLUTION_IMAGES_TOTAL_MAX - totalSoFar;
+      // الصورة بتتصغّر على قد الميزانية المتبقية من الحجم الكلي، ولو حتى
+      // أصغر نسخة ما دخلتش في الميزانية بتتخطى وبيتقال للمدرس.
+      if (pendingSolutionImages.length >= SOLUTION_IMAGES_MAX_COUNT || budget < SOLUTION_IMAGE_MIN_BUDGET) { skipped++; continue; }
+      const img = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error("read"));
+        reader.onload = () => {
+          const im = new Image();
+          im.onload = () => resolve(im);
+          im.onerror = () => reject(new Error("image"));
+          im.src = reader.result;
+        };
+        reader.readAsDataURL(files[i]);
+      });
+      const out = compressImageToBudget(img, Math.min(QUESTION_IMAGE_MAX, budget));
+      if (!solutionImagesAccept(pendingSolutionImages, out.length)) { skipped++; continue; }
+      pendingSolutionImages.push(out);
+    } catch { skipped++; }
+  }
+  renderExamSolutionImages();
+  if (skipped) {
+    const cur = $("examSolutionImagesStatus").textContent;
+    $("examSolutionImagesStatus").textContent = (cur ? cur + " — " : "") +
+      `اتخطت ${skipped} صورة عشان العدد (أقصى ${SOLUTION_IMAGES_MAX_COUNT}) أو الحجم الكلي. قلل الصور أو استخدم صور أصغر.`;
+  }
 }
 
 // ---------- غلق الامتحان + النشر لطلبة معينين ----------
@@ -1860,6 +1963,7 @@ async function renderQuestions() {
         <span class="item-title">س${i + 1} (${q.type === "mcq" ? "اختياري" : "مقالي"} — ${q.marks} درجة)</span>
         <div>${esc(q.text)}</div>
         ${q.imageUrl ? `<img class="question-img" src="${esc(q.imageUrl)}" alt="صورة السؤال">` : ""}
+        ${q.solutionImage ? `<div class="item-sub">🍎 فيه صورة حل للسؤال</div>` : ""}
         ${q.type === "mcq" ? `<div class="item-sub">${q.options.map((o, j) =>
           `${letters[j]}) ${esc(o)}${j === (editorAnswerKey[q.id] ?? q.correctIndex) ? " ✅" : ""}`).join(" &nbsp; ")}</div>` : ""}
       </div>
@@ -1887,7 +1991,9 @@ async function renderQuestions() {
 // (عرض أقصى 2400 — JPEG بجودة 0.88) مع تخفيض تدريجي للجودة/العرض
 // لو الحجم عدّى حد مستند Firestore (950 ألف حرف)
 const QUESTION_IMAGE_MAX = 950000;
-function questionImageDataUrl(img) {
+// v45: تصغير صورة لحد حجم معين (حروف) — بيمشي على نفس سلّم جودة صورة
+// السؤال، وبيرجع أصغر نتيجة لو مفيش خطوة وصلت للحد.
+function compressImageToBudget(img, maxChars) {
   const attempts = [
     [2400, 0.88], [2400, 0.8], [2000, 0.82], [1600, 0.82], [1280, 0.78], [1024, 0.72], [900, 0.65]
   ];
@@ -1899,9 +2005,12 @@ function questionImageDataUrl(img) {
     canvas.height = Math.max(1, Math.round(img.height * scale));
     canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
     out = canvas.toDataURL("image/jpeg", quality);
-    if (out.length <= QUESTION_IMAGE_MAX) break;
+    if (out.length <= maxChars) break;
   }
   return out;
+}
+function questionImageDataUrl(img) {
+  return compressImageToBudget(img, QUESTION_IMAGE_MAX);
 }
 
 // معاينة صورة السؤال المرفوعة
@@ -1924,6 +2033,34 @@ function previewQuestionImage() {
   reader.readAsDataURL(file);
 }
 
+// معاينة صورة حل السؤال المرفوعة (v45) — نفس ضغط صورة السؤال (2400 / 0.88)
+let pendingSolutionImageData = "";
+function previewQuestionSolutionImage() {
+  const file = $("qSolutionImageFile").files[0];
+  pendingSolutionImageData = "";
+  hide($("qSolutionImagePreview"));
+  hide($("removeSolutionImageBtn"));
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      pendingSolutionImageData = questionImageDataUrl(img);
+      $("qSolutionImagePreview").src = pendingSolutionImageData;
+      show($("qSolutionImagePreview"));
+      show($("removeSolutionImageBtn"));
+    };
+    img.src = reader.result;
+  };
+  reader.readAsDataURL(file);
+}
+function removeQuestionSolutionImage() {
+  pendingSolutionImageData = "";
+  $("qSolutionImageFile").value = "";
+  hide($("qSolutionImagePreview"));
+  hide($("removeSolutionImageBtn"));
+}
+
 let editingQuestionId = null;
 function editQuestion(q) {
   editingQuestionId = q.id;
@@ -1937,6 +2074,17 @@ function editQuestion(q) {
   pendingImageData = (q.imageUrl && q.imageUrl.startsWith("data:")) ? q.imageUrl : "";
   if (pendingImageData) { $("qImagePreview").src = pendingImageData; show($("qImagePreview")); }
   else hide($("qImagePreview"));
+  // v45: صورة حل السؤال (لو متسجلة)
+  pendingSolutionImageData = validSolutionImage(q.solutionImage);
+  if (pendingSolutionImageData) {
+    $("qSolutionImagePreview").src = pendingSolutionImageData;
+    show($("qSolutionImagePreview"));
+    show($("removeSolutionImageBtn"));
+  } else {
+    hide($("qSolutionImagePreview"));
+    hide($("removeSolutionImageBtn"));
+  }
+  $("qSolutionImageFile").value = "";
   if (q.type === "mcq") {
     [0, 1, 2, 3].forEach(i => { $("qOpt" + i).value = q.options?.[i] || ""; });
     // v41: حرف الإجابة الصحيحة من مفتاح الامتحان (مع fallback لـ correctIndex للأسئلة اللي لسه ما اتزامنتش)
@@ -1952,6 +2100,7 @@ function cancelEditQuestion() {
   hide($("cancelEditQBtn"));
   $("qText").value = ""; $("qImageUrl").value = ""; $("qImageFile").value = "";
   pendingImageData = ""; hide($("qImagePreview"));
+  removeQuestionSolutionImage(); // v45: صفّر صورة الحل كمان
   [0, 1, 2, 3].forEach(i => { $("qOpt" + i).value = ""; });
 }
 
@@ -1966,7 +2115,7 @@ async function addQuestion() {
   if (imageUrl && imageUrl.length > 950000) {
     err.textContent = "الصورة كبيرة أوي. استخدم رابط صورة أو صورة أصغر."; show(err); return;
   }
-  const data = { examId: currentExamId, type, text, imageUrl, marks, createdAt: serverTimestamp() };
+  const data = { examId: currentExamId, type, text, imageUrl, marks, createdAt: serverTimestamp(), solutionImage: pendingSolutionImageData }; // v45: صورة حل السؤال (فاضية = مفيش)
   // v41: الإجابة الصحيحة ما بتتكتبش في مستند السؤال أبدًا — بتتكتب في answerKeys/{examId} بس
   let correctIndex = null;
   if (type === "mcq") {
@@ -1988,6 +2137,7 @@ async function addQuestion() {
     if (type === "mcq") await writeAnswerKeyEntry(currentExamId, ref.id, correctIndex);
     $("qText").value = ""; $("qImageUrl").value = ""; $("qImageFile").value = "";
     pendingImageData = ""; hide($("qImagePreview"));
+    removeQuestionSolutionImage(); // v45: صفّر صورة الحل كمان
     [0, 1, 2, 3].forEach(i => { $("qOpt" + i).value = ""; });
   }
   await renderQuestions();
@@ -4191,7 +4341,8 @@ async function showResult(attemptId) {
   const isFinal = attempt.status === "graded";
 
   // الإجابات التفصيلية بتظهر تلقائيًا أول ما النتيجة تبقى نهائية (المحاولة اتصححت كلها) — من غير تفعيل من المدرس
-  const showDetailed = isFinal;
+  // v45: فيديو وصور الحل بنفس البوابة — بعد النتيجة النهائية بس
+  const showDetailed = shouldShowSolutionMedia(attempt.status);
   const studentLine = `👤 ${esc(session?.name || attempt.studentName || "")}${session?.code ? " — كود: " + esc(session.code) : ""}`;
   let reviewHtml = "";
   if (showDetailed) {
@@ -4204,8 +4355,21 @@ async function showResult(attemptId) {
         <div><a href="${esc(videoUrl)}" target="_blank" rel="noopener">▶️ افتح فيديو الحل</a></div>
         <div class="q-student">${studentLine}</div>
       </div>`;
+    // v45: صور حل الامتحان — في نفس مكان الفيديو وبنفس البوابة (نتيجة نهائية بس)
+    const solImgs = validSolutionImages(exam.solutionImages);
+    const solImagesHtml = !solImgs.length ? "" : `
+      <div class="review-item solution-images">
+        <div><strong>🍎 صور حل الامتحان</strong></div>
+        ${solImgs.map(src => `<img class="question-img" src="${esc(src)}" alt="صورة من حل الامتحان">`).join("")}
+        <div class="q-student">${studentLine}</div>
+      </div>`;
     const review = questions.map((q, i) => {
       const ans = attempt.answers?.[q.id];
+      // v45: صورة حل السؤال اللي المدرس اختارها (صورة بس — حرف الإجابة الصحيحة ما بيظهرش أبدًا)
+      const solImg = validSolutionImage(q.solutionImage);
+      const solImgHtml = !solImg ? "" : `
+          <div><strong>🍎 صورة حل السؤال</strong></div>
+          <img class="question-img" src="${esc(solImg)}" alt="صورة حل السؤال">`;
       if (q.type === "mcq") {
         // v41: صح/غلط من خريطة mcqCorrect المتسجلة في المحاولة أثناء التصحيح —
         // الطالب ما بيشوفش الإجابة الصحيحة أبدًا. لو الخريطة مش موجودة
@@ -4220,6 +4384,7 @@ async function showResult(attemptId) {
           ${ok === undefined
             ? `<div class="mark-pending">⏳ درجة السؤال ده لسه ما اتحسبتش</div>`
             : `<div class="${ok ? "mark-ok" : "mark-bad"}">${ok ? "✅ صح" : "❌ غلط"} — ${ok ? q.marks : 0} من ${q.marks}</div>`}
+          ${solImgHtml}
         </div>`;
       }
       const grade = attempt.essayGrades?.[q.id];
@@ -4232,9 +4397,10 @@ async function showResult(attemptId) {
         ${attempt.answerImages?.[q.id] ? `<img class="question-img" src="${esc(attempt.answerImages[q.id])}" alt="صورة حلك">` : ""}
         <div class="${grade === undefined ? "mark-pending" : "mark-ok"}">${grade === undefined ? "⏳ مستني تصحيح المستر" : `الدرجة: ${grade} من ${q.marks}`}</div>
         ${attempt.essayComments?.[q.id] ? `<div class="teacher-comment">تعليق المستر 🍎: ${esc(attempt.essayComments[q.id])}</div>` : ""}
+        ${solImgHtml}
       </div>`;
     }).join("");
-    reviewHtml = `<div id="detailedReview" class="review-list hidden">${videoHtml}${review}</div>`;
+    reviewHtml = `<div id="detailedReview" class="review-list hidden">${videoHtml}${solImagesHtml}${review}</div>`;
   }
 
   const scoreVal = attempt.finalScore ?? attempt.mcqScore ?? 0;

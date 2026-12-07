@@ -468,6 +468,11 @@ body.exam-blur #examQuestions{filter:blur(14px);opacity:.04}
 .solution-video{text-align:right}
 .solution-video a{color:var(--leaf-green-dark);font-weight:700;text-decoration:none}
 .solution-video a:hover{text-decoration:underline}
+.solution-images{text-align:right}
+.sol-thumbs{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.sol-thumb{width:110px}
+.sol-thumb img{width:100%;height:80px;object-fit:cover;border-radius:8px;border:1px solid var(--card-border)}
+.sol-thumb .btn{margin-top:4px;width:100%}
 .video-embed{position:relative;width:100%;max-width:100%;aspect-ratio:16/9;margin:10px 0;border-radius:10px;overflow:hidden;border:1px solid var(--card-border)}
 .video-embed iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
 

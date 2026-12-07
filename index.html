@@ -6,7 +6,7 @@
 <title>امتحانات التفاحة — المستر محمد رمضان</title>
 <meta name="description" content="منصة امتحانات المستر محمد رمضان (مستر فيزيا) لطلبة السنتر والمنصة">
 <link rel="icon" href="logo.jpg?v=3">
-<link rel="stylesheet" href="style.css?v=44">
+<link rel="stylesheet" href="style.css?v=45">
 </head>
 <body>
 
@@ -43,7 +43,7 @@
   <section id="loginScreen" class="screen hidden">
     <div class="login-hero">
       <div class="hero-video-wrap">
-        <video id="heroVideo" class="hero-logo hero-video" src="intro-video.mp4?v=44" poster="logo.jpg?v=3" autoplay muted playsinline loop preload="auto" aria-label="شعار MR التفاحة"></video>
+        <video id="heroVideo" class="hero-logo hero-video" src="intro-video.mp4?v=45" poster="logo.jpg?v=3" autoplay muted playsinline loop preload="auto" aria-label="شعار MR التفاحة"></video>
       </div>
       <script>
       (function () {
@@ -199,8 +199,11 @@
             <label class="field"><span>🍎 المدة (بالدقائق)</span><input id="editExamDuration" type="number" min="1"></label>
             <label class="field"><span>🍎 موعد البدء (اختياري)</span><input id="editExamStartAt" type="datetime-local"></label>
             <label class="field"><span>🍎 رابط فيديو حل الامتحان (YouTube — اختياري)</span><input id="editExamSolutionVideoUrl" type="url" placeholder="https://www.youtube.com/watch?v=..."></label>
+            <label class="field"><span>🍎 صور حل الامتحان (اختياري — بتظهر للطالب بعد النتيجة النهائية بس)</span><input id="editExamSolutionImages" type="file" accept="image/*" multiple></label>
           </div>
-          <p class="hint">الإجابات التفصيلية (إجابة الطالب وصح/غلط والدرجة وفيديو الحل) بتظهر للطالب تلقائيًا أول ما نتيجته تبقى نهائية — من غير الإجابة الصحيحة.</p>
+          <div id="examSolutionImagesList" class="sol-thumbs"></div>
+          <p id="examSolutionImagesStatus" class="hint"></p>
+          <p class="hint">الإجابات التفصيلية (إجابة الطالب وصح/غلط والدرجة وفيديو الحل وصور الحل) بتظهر للطالب تلقائيًا أول ما نتيجته تبقى نهائية — من غير الإجابة الصحيحة.</p>
           <h4>النشر لطلبة معينين 🍎</h4>
           <p id="allowedStudentsHint" class="hint">سيبها فاضية = الامتحان متاح لكل طلبة الصف.</p>
           <div id="allowedStudentsList"></div>
@@ -224,6 +227,9 @@
           <label class="field"><span>🍎 صورة السؤال (رابط — اختياري)</span><input id="qImageUrl" type="url" placeholder="https://..."></label>
           <label class="field"><span>🍎 أو رفع صورة صغيرة (اختياري)</span><input id="qImageFile" type="file" accept="image/*"></label>
           <img id="qImagePreview" class="q-preview hidden" alt="معاينة صورة السؤال">
+          <label class="field"><span>🍎 صورة حل السؤال (اختياري — بتظهر للطالب بعد النتيجة النهائية بس)</span><input id="qSolutionImageFile" type="file" accept="image/*"></label>
+          <img id="qSolutionImagePreview" class="q-preview hidden" alt="معاينة صورة حل السؤال">
+          <button id="removeSolutionImageBtn" class="btn btn-ghost btn-small hidden" type="button">حذف صورة الحل 🍎</button>
 
           <div id="mcqOptions">
             <p class="hint">اكتب الاختيارات الأربعة وعلّم على الإجابة الصحيحة:</p>
@@ -428,7 +434,7 @@
 </main>
 
 <footer class="footer">
-  <p>امتحانات التفاحة — المستر محمد رمضان (مستر فيزيا) — <span class="version-stamp">v44</span></p>
+  <p>امتحانات التفاحة — المستر محمد رمضان (مستر فيزيا) — <span class="version-stamp">v45</span></p>
 </footer>
 
 <!-- تكبير صورة السؤال: نافذة داخل نفس الصفحة (من غير تنقّل ولا نافذة جديدة) -->
@@ -438,6 +444,6 @@
   <p class="img-zoom-hint">دوس في أي مكان للإغلاق 🍎</p>
 </div>
 
-<script type="module" src="app.js?v=44"></script>
+<script type="module" src="app.js?v=45"></script>
 </body>
 </html>
