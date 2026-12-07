@@ -186,6 +186,72 @@ export function decideAutoResume(sess, attempt, nowMs) {
   return { action: "reenter", ...base };
 }
 
+// ---------- (ب-3) ربط الـuid بالطالب — إصلاح v43 ----------
+// خلفية المشكلة (طالب حقيقي — ملك مدثر إدريس، 2026-12-07): التسليم فشل
+// بـ «Missing or insufficient permissions» بعد ما وقت الامتحان خلص.
+// السبب: كل كتابات التسليم في القواعد (إنشاء المحاولة، إنشاء الجلسة،
+// تنبيه watchFeed) بتعتمد على get(uidLinks/{auth.uid}) — وuidLinks
+// كان بيتكتب بس في studentLogin (best-effort وبيتبلع فشله بصمت)،
+// وأبدًا ما بيتكتبش في مسار استعادة الجلسة المحفوظة (init). فلو
+// الـuid المجهول اتغير (متصفح جديد / مسح بيانات / خروج ودخول) والطالب
+// دخل من الجلسة المستعادة، بيدخل الامتحان عادي من غير أي تحذير،
+// والجلسة بتتخلق بالمؤقت المحلي بس، والتسليم بيفشل في الآخر.
+// الإصلاح: ensureUidLink (تحت، في قسم DOM) بيتنده قبل الدخول وقبل
+// التسليم، وبيأكد الربط بالقراءة — والدوال النقية دي هي قراراته
+// القابلة للاختبار من غير Firebase.
+
+// قرار ربط uidLinks من المستند الموجود (لو فيه):
+// - { ok: true } لو المستند موجود وstudentId مطابق — مفيش كتابة أصلًا.
+// - { ok: false, needCreate: true } لو المستند مش موجود — لازم إنشاء.
+// - { ok: false, needCreate: false } لو المستند موجود بـ studentId
+//   مختلف — الربط ده مش بتاع الطالب ده، وما ينفعش يتعدّل من الطالب
+//   نفسه (قواعد v10 بتمنع تغيير studentId في uidLinks) — الحل دخول جديد.
+export function uidLinkDecision(existingDoc, studentId) {
+  if (!existingDoc) return { ok: false, needCreate: true };
+  if (existingDoc.studentId === studentId) return { ok: true, needCreate: false };
+  return { ok: false, needCreate: false };
+}
+
+// محاكاة نقية لخطوات ensureUidLink على مخزن وهمي { get(uid), set(uid, data) } —
+// نفس ترتيب الخطوات اللي بيعملها الكود الحقيقي (اقرأ → أنشئ لو مش
+// موجود → اقرأ تاني للتأكيد)، عشان الاختبارات تغطي كل الحالات من
+// غير Firebase. بيرجع true لو الربط مؤكد، false لو فشل.
+export async function ensureUidLinkOnStore(store, uid, studentId, classId) {
+  if (!uid || !studentId || !store) return false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const existing = await store.get(uid);
+      const d = uidLinkDecision(existing, studentId);
+      if (d.ok) return true;
+      if (!d.needCreate) return false;
+      await store.set(uid, { studentId, classId: classId || null });
+      const verify = await store.get(uid);
+      if (verify && verify.studentId === studentId) return true;
+    } catch { /* حاول تاني مرة */ }
+  }
+  return false;
+}
+
+// قرار السماح بالتسليم قبل أي كتابة (v43 — fail-closed):
+// - uidLinkOk لازم يبقى true (اتأكد بـ ensureUidLink قبلها).
+// - لو فيه فهرس محاولات، التسليم مسموح بس لو الفهرس بيشاور على
+//   المحاولة اللي بنستأنفها (resumedFromAttemptId) — أي فهرس تاني
+//   معناه الطالب سلّم قبل كده.
+// - محاولة يدوية سابقة (autoSubmitted !== true) بتمنع أي تسليم جديد.
+// بيرجع { proceed: true } أو { proceed: false, reason }.
+export function submitMayProceed({ uidLinkOk, index, resumedFromAttemptId, indexedAttempt }) {
+  if (!uidLinkOk) return { proceed: false, reason: "uid-link" };
+  if (index) {
+    if (!resumedFromAttemptId || index.attemptId !== resumedFromAttemptId) {
+      return { proceed: false, reason: "already-submitted" };
+    }
+    if (indexedAttempt && indexedAttempt.autoSubmitted !== true) {
+      return { proceed: false, reason: "manual-submit" };
+    }
+  }
+  return { proceed: true };
+}
+
 // ---------- (ج) أدوات الدخول النقية — من login-utils.js ----------
 export const LOGIN_ERROR_MESSAGE = "الاسم أو الكود غلط";
 
@@ -669,6 +735,18 @@ async function init() {
       if (!validateRestoredSession(session, idxSnap.exists() ? idxSnap.data() : null))
         throw new Error("stored session does not match loginIndex");
       session.uid = auth.currentUser.uid; saveSession();
+      // v43: الجلسة المستعادة ما كانتش بتكتب uidLinks أبدًا — فلو الـuid
+      // المجهول اتغير (متصفح جديد / مسح بيانات)، الطالب بيدخل الامتحان
+      // من غير ربط، والتسليم بيفشل في الآخر بـ Missing or insufficient
+      // permissions. بنأكد الربط هنا قبل الدخول؛ لو فشل بنرجّعه لشاشة
+      // الدخول يسجّل من جديد (fail-closed عند الدخول مش عند التسليم).
+      if (!(await ensureUidLink(auth.currentUser.uid, session.studentId, session.classId))) {
+        session = null; saveSession();
+        updateTopbar();
+        showScreen("loginScreen");
+        showError("تعذّر تأكيد ربط حسابك — سجّل دخولك من جديد.");
+        return;
+      }
       updateTopbar();
       await enterStudent();
       return;
@@ -850,12 +928,14 @@ async function studentLogin() {
     }
     // حفظ الـuid الحالي في الفهرس عشان الإشعارات توصله (أفضل محاولة — مش شرط للدخول)
     try { await updateDoc(doc(db, "loginIndex", code), { uid: auth.currentUser.uid }); } catch { /* تجاهل */ }
-    // v41 (W4): ربط الـuid بالطالب (uidLinks/{uid}) عشان القواعد v7 تقدر
-    // تتحقق إن الـuid ده فعلًا بتاع الطالب ده — أفضل محاولة، مش شرط للدخول.
-    try {
-      await setDoc(doc(db, "uidLinks", auth.currentUser.uid),
-        { studentId: d.studentId, classId: d.classId }, { merge: true });
-    } catch { /* تجاهل */ }
+    // v43: ربط الـuid بالطالب (uidLinks/{uid}) — إلزامي ومؤكد بالقراءة
+    // قبل الدخول (مش best-effort زي v41: فشل الربط كان بيتبلع بصمت،
+    // والطالب بيدخل الامتحان عادي، وبعدين التسليم بيفشل بـ Missing or
+    // insufficient permissions من غير أي تحذير مسبق).
+    if (!(await ensureUidLink(auth.currentUser.uid, d.studentId, d.classId))) {
+      err.textContent = "تعذّر تأكيد ربط حسابك — حاول تسجيل الدخول تاني.";
+      show(err); return;
+    }
     session = { role: "student", studentId: d.studentId, name: d.name, code, classId: d.classId, uid: auth.currentUser.uid };
     saveSession();
     updateTopbar();
@@ -892,6 +972,51 @@ async function logout() {
   updateTopbar();
   try { await signOut(auth); } catch { /* تجاهل */ }
   showScreen("loginScreen");
+}
+
+// v43 — الـuid الحالي للمصادقة (مش الـuid المحفوظ في الجلسة):
+// session.uid ممكن يبقى قديم لو الـuid المجهول اتغير (متصفح جديد /
+// مسح بيانات) والجلسة اتستعادت — واستخدامه في استعلامات attempts
+// (where uid == ...) كان بيرفض الاستعلام نفسه من القواعد، لأن
+// القاعدة بتسمح بس بالـuid الحالي (request.auth.uid).
+function currentUid() { return auth?.currentUser?.uid || session?.uid || null; }
+
+// v43 — ربط الـuid الحالي بالطالب (uidLinks/{uid}) والتأكد منه بالقراءة.
+// بيتنده قبل دخول أي امتحان وقبل التسليم — عشان التسليم ما يفشلش
+// بـ Missing or insufficient permissions لو الـuid اتغير والربط القديم
+// بقى على uid تاني (الربط كان بيتكتب بس في studentLogin كـ best-effort،
+// وأبدًا ما بيتكتبش في استعادة الجلسة المحفوظة).
+// الخطوات (نفس ensureUidLinkOnStore النقية): اقرأ → لو موجود وصح خلاص →
+// لو مش موجود أنشئه → اقرأ تاني للتأكيد. بيرجع true لو الربط مؤكد،
+// false لو فشل — والمتصل بيمنع الدخول/التسليم وقتها (fail-closed)
+// بدل ما يفتح امتحان تسليمه مضمون فشله.
+async function ensureUidLink(uid, studentId, classId) {
+  if (!uid || !studentId || !db) return false;
+  const ref = doc(db, "uidLinks", uid);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const snap = await getDoc(ref);
+      const d = uidLinkDecision(snap.exists() ? snap.data() : null, studentId);
+      if (d.ok) return true;
+      if (!d.needCreate) return false; // مربوط لطالب تاني — دخول جديد هو الحل
+      await setDoc(ref, { studentId, classId: classId || null });
+      const verify = await getDoc(ref);
+      if (verify.exists() && verify.data()?.studentId === studentId) return true;
+    } catch { /* حاول تاني مرة */ }
+    await new Promise(r => setTimeout(r, 600));
+  }
+  return false;
+}
+
+// v43 — رسالة خطأ التسليم بتتخنق (10 ثواني): بعد انتهاء الوقت المؤقت
+// بيحاول التسليم كل ثانية، ومن غير الخنق ده الشاشة بتتغرق بنفس الرسالة.
+function showSubmitErrorThrottled(msg) {
+  const now = Date.now();
+  if (!examRun) { showError(msg); return; }
+  if (!examRun.lastSubmitErrorAt || now - examRun.lastSubmitErrorAt > 10000) {
+    examRun.lastSubmitErrorAt = now;
+    showError(msg);
+  }
 }
 
 // ============================================================
@@ -2363,7 +2488,7 @@ async function createExamSession(studentId, examId, durationMs) {
     const endsAt = Timestamp.fromMillis(Date.now() + durationMs);
     await setDoc(doc(db, "examSessions", examSessionId(studentId, examId)), {
       studentId, examId,
-      uid: auth.currentUser?.uid || session?.uid || null,
+      uid: currentUid(),
       startedAt: serverTimestamp(),
       durationMs,
       endsAt,
@@ -2527,7 +2652,7 @@ const autoResumeFailedExams = new Set();
 async function renderStudentExams() {
   const [exams, attemptsSnap] = await Promise.all([
     getExams(),
-    getDocs(query(collection(db, "attempts"), where("uid", "==", session.uid)))
+    getDocs(query(collection(db, "attempts"), where("uid", "==", currentUid())))
   ]);
   const attempts = attemptsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
   const now = new Date();
@@ -2643,7 +2768,7 @@ async function renderStudentExams() {
 
 async function renderStudentNotifications() {
   const snap = await getDocs(query(collection(db, "notifications"),
-    where("uid", "==", session.uid), where("target", "==", "student")));
+    where("uid", "==", currentUid()), where("target", "==", "student")));
   const items = snap.docs.map(d => ({ id: d.id, ...d.data() }))
     .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0))
     .slice(0, 30);
@@ -2686,12 +2811,20 @@ async function startExam(examId, opts = {}) {
   // (superseded) ما بتمنعش، والمحاولة المفهرسة نفسها (اللي بنستأنفها)
   // ما بتمنعش — أي محاولة تانية غير reset/superseded بتمنع الدخول.
   const existing = await getDocs(query(collection(db, "attempts"),
-    where("uid", "==", session.uid), where("examId", "==", examId)));
+    where("uid", "==", currentUid()), where("examId", "==", examId)));
   const blockingAttempt = existing.docs.find(d => {
     const st = d.data().status;
     return st !== "reset" && st !== "superseded" && d.id !== idxAtStart?.attemptId;
   });
   if (blockingAttempt) { showError("انت سلّمت الامتحان ده قبل كده، والدخول مرة واحدة بس."); return false; }
+
+  // v43: أكّد ربط الـuid قبل ما يبدأ الامتحان — من غير الربط ده إنشاء
+  // الجلسة (createExamSession) والتسليم هيفشلوا من القواعد (uidLinks)،
+  // والامتحان هيشتغل بالمؤقت المحلي بس وتسليمه مضمون فشله.
+  if (!(await ensureUidLink(currentUid(), session.studentId, session.classId))) {
+    showError("تعذّر تأكيد ربط حسابك — حدّث الصفحة وحاول تاني.");
+    return false;
+  }
 
   const examSnap = await getDoc(doc(db, "exams", examId));
   if (!examSnap.exists()) { showError("الامتحان مش موجود."); return false; }
@@ -3343,13 +3476,23 @@ async function submitExam(auto, reason) {
       showError("صور الحل كبيرة أوي. صوّر من مسافة أقرب أو قلل عدد الصور وحاول تاني.");
       return;
     }
+    // v43 — شفاء ذاتي أخير قبل التسليم: أكّد ربط الـuid (ممكن يكون
+    // اتغير بعد بدء الامتحان — متصفح جديد / مسح بيانات). لو الربط
+    // فشل، بنوقف التسليم من غير ما نوقف الامتحان — إجابات الطالب لسه
+    // في الذاكرة، والمؤقت (بعد انتهاء الوقت) هيحاول تاني كل ثانية،
+    // فالربط لو اتصلّح التسليم بينجح من نفسه.
+    if (!(await ensureUidLink(currentUid(), session.studentId, session.classId))) {
+      examRun.submitted = false;
+      showSubmitErrorThrottled("تعذّر تأكيد ربط حسابك — حدّث الصفحة وحاول تاني، وإجاباتك محفوظة.");
+      return;
+    }
     // منع التسليم المكرر: لو الطالب سلّم الامتحان ده قبل كده (محاولة مش reset)
     // ما نعملش محاولة جديدة — إلا لو دي محاولة مستأنفة تلقائيًا:
     // المحاولة المستبدَلة (superseded) ما بتمنعش، والمحاولة المفهرسة
     // اللي دخلنا بيها (examRun.resumedFromAttemptId) ما بتمنعش —
     // دي بالذات اللي التسليم ده بيبدّلها (v42).
     const dupSnap = await getDocs(query(collection(db, "attempts"),
-      where("uid", "==", session.uid), where("examId", "==", examId)));
+      where("uid", "==", currentUid()), where("examId", "==", examId)));
     const dupDoc = dupSnap.docs.find(d => {
       const st = d.data().status;
       return st !== "reset" && st !== "superseded" && d.id !== examRun.resumedFromAttemptId;
@@ -3374,16 +3517,31 @@ async function submitExam(auto, reason) {
       showError("في مشكلة في الاتصال، حدّث الصفحة وحاول تاني.");
       return;
     }
-    if (idxData) {
-      if (examRun.resumedFromAttemptId && idxData.attemptId === examRun.resumedFromAttemptId) {
-        reentryOldAttemptId = idxData.attemptId;
-      } else {
-        stopExamRun();
-        showError("انت سلّمت الامتحان ده قبل كده.");
-        if (idxData.attemptId) { try { await showResult(idxData.attemptId); } catch { /* النتيجة اتسلمت من جهاز تاني */ } }
-        return;
-      }
+    // v43 — بوابة التسليم الوحيدة (submitMayProceed): الفهرس موجود =
+    // الطالب سلّم، إلا لو الفهرس بيشاور على المحاولة اللي بنستأنفها
+    // (تسليم تلقائي سابق ولسه وقتها شغال) — والمحاولة اليدوية بتمنع
+    // أي تسليم جديد. القواعد في Firestore هي الحارس الحقيقي ورا ده،
+    // والبوابة دي للرسالة الواضحة قبل ما نوصل لرفض القواعد.
+    let indexedAttempt = null;
+    if (idxData?.attemptId) {
+      try {
+        const s = await getDoc(doc(db, "attempts", idxData.attemptId));
+        if (s.exists()) indexedAttempt = { id: s.id, ...s.data() };
+      } catch { /* القراءة فشلت — القواعد هتمنع التسليم لو كان مرفوضًا */ }
     }
+    const gate = submitMayProceed({
+      uidLinkOk: true, // اتأكد فوق بـ ensureUidLink قبل أي كتابة
+      index: idxData,
+      resumedFromAttemptId: examRun.resumedFromAttemptId || null,
+      indexedAttempt
+    });
+    if (!gate.proceed) {
+      stopExamRun();
+      showError("انت سلّمت الامتحان ده قبل كده.");
+      if (idxData?.attemptId) { try { await showResult(idxData.attemptId); } catch { /* النتيجة اتسلمت من جهاز تاني */ } }
+      return;
+    }
+    if (idxData) reentryOldAttemptId = idxData.attemptId;
     // v41 — إعادة التحقق قبل التسليم: الامتحان لازم يكون لسه منشور،
     // وجلسة الامتحان لازم تكون نشطة (إلا لو المستر عمل «إعادة المحاولة»
     // فالفهرس فاضي — اتأكدنا منه فوق — أو الجلسة أصلًا ما اتعملتش
@@ -3452,7 +3610,7 @@ async function submitExam(auto, reason) {
     const { deviceUA, deviceName } = await getDeviceInfo();
     const ref = await addDoc(collection(db, "attempts"), {
       examId, studentId: session.studentId, studentName: session.name,
-      uid: auth.currentUser?.uid || session.uid || null,
+      uid: currentUid(),
       answers, answerImages, mcqScore: null, mcqCorrect: {},
       essayGrades,
       finalScore: null,
@@ -3573,7 +3731,9 @@ async function submitExam(auto, reason) {
     if (!attemptId) {
       // المحاولة لسه ما اتعملتش في Firestore — افتح التسليم تاني عشان الطالب يحاول
       if (examRun) examRun.submitted = false;
-      showError("حصلت مشكلة أثناء التسليم: " + e.message);
+      // v43: الرسالة بتتخنق (10 ثواني) — المؤقت بعد انتهاء الوقت
+      // بيحاول التسليم كل ثانية، ومن غير الخنق الشاشة بتتغرق.
+      showSubmitErrorThrottled("حصلت مشكلة أثناء التسليم: " + e.message);
     } else {
       // المحاولة اتسجلت فعلًا — ممنوع نفتح التسليم تاني (ده كان بيسبب محاولات مكررة)
       try { stopExamRun(); await showResult(attemptId); noteSubmitReason(); if (willAutoReenter) scheduleAutoReentry(examId); }
