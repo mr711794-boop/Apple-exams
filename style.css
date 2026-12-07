@@ -179,6 +179,8 @@ textarea { resize: vertical; }
 }
 .alert-error { background: var(--error-bg); border: 1px solid var(--error-border); }
 .alert-warn { background: var(--warn-bg); border: 1px solid var(--warn-border); }
+/* v42: تنبيه الدخول التلقائي (أخضر هادي — نفس روح التفاحة، من غير كحلي) */
+.alert-info { background: #e6f4ea; border: 1px solid #a5d6a7; }
 
 /* ---------- التبويبات ---------- */
 .tabs {
@@ -248,6 +250,8 @@ textarea { resize: vertical; }
 .status-published { background: #e6f4ea; color: #1e7a34; }
 .status-done { background: #e3f0fb; color: #1565c0; }
 .status-pending { background: #fdf0e0; color: #b26a00; }
+/* v42: شارة الدخول/الاستكمال التلقائي والمحاولة المستبدَلة */
+.status-auto { background: #e0f2f1; color: #00695c; }
 
 /* ---------- محرر الأسئلة ---------- */
 .option-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }

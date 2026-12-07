@@ -6,7 +6,7 @@
 <title>امتحانات التفاحة — المستر محمد رمضان</title>
 <meta name="description" content="منصة امتحانات المستر محمد رمضان (مستر فيزيا) لطلبة السنتر والمنصة">
 <link rel="icon" href="logo.jpg?v=3">
-<link rel="stylesheet" href="style.css?v=40">
+<link rel="stylesheet" href="style.css?v=42">
 </head>
 <body>
 
@@ -43,7 +43,7 @@
   <section id="loginScreen" class="screen hidden">
     <div class="login-hero">
       <div class="hero-video-wrap">
-        <video id="heroVideo" class="hero-logo hero-video" src="intro-video.mp4?v=40" poster="logo.jpg?v=3" autoplay muted playsinline loop preload="auto" aria-label="شعار MR التفاحة"></video>
+        <video id="heroVideo" class="hero-logo hero-video" src="intro-video.mp4?v=42" poster="logo.jpg?v=3" autoplay muted playsinline loop preload="auto" aria-label="شعار MR التفاحة"></video>
       </div>
       <script>
       (function () {
@@ -160,6 +160,8 @@
         <p id="syncLoginIndexMsg" class="hint hidden"></p>
         <button id="syncAttemptIndexBtn" class="btn btn-ghost btn-small" type="button">🔄 مزامنة فهرس المحاولات 🍎</button>
         <p id="syncAttemptIndexMsg" class="hint hidden"></p>
+        <button id="syncAnswerKeysBtn" class="btn btn-ghost btn-small" type="button">🔄 مزامنة مفاتيح الإجابات 🍎</button>
+        <p id="syncAnswerKeysMsg" class="hint hidden"></p>
       </div>
     </div>
 
@@ -337,6 +339,7 @@
       </div>
     </div>
     <div id="violationsWarn" class="alert alert-warn hidden"></div>
+    <div id="autoResumeNotice" class="alert alert-info hidden"></div>
     <div id="examQuestions" class="exam-questions"></div>
     <div id="examWatermark" class="exam-watermark"></div>
     <button id="calcToggle" class="calc-toggle" type="button">🧮 آلة حاسبة</button>
@@ -389,6 +392,12 @@
     <div class="card result-card">
       <img src="logo.jpg?v=3" alt="شعار MR التفاحة" class="result-logo">
       <h2 id="resultTitle">نتيجتك</h2>
+      <div id="autoReentryBox" class="alert alert-info hidden">
+        <span id="autoReentryText"></span>
+        <div class="row center" style="margin-top:8px">
+          <button id="cancelAutoReentryBtn" class="btn btn-ghost btn-small" type="button">مش عايز أكمل دلوقتي</button>
+        </div>
+      </div>
       <div id="resultBody"></div>
       <div class="row center">
         <button id="toggleDetailedBtn" class="btn btn-green hidden" type="button">عرض الإجابات التفصيلية 🍎</button>
@@ -400,7 +409,7 @@
 </main>
 
 <footer class="footer">
-  <p>امتحانات التفاحة — المستر محمد رمضان (مستر فيزيا) — <span class="version-stamp">v40</span></p>
+  <p>امتحانات التفاحة — المستر محمد رمضان (مستر فيزيا) — <span class="version-stamp">v42</span></p>
 </footer>
 
 <!-- تكبير صورة السؤال: نافذة داخل نفس الصفحة (من غير تنقّل ولا نافذة جديدة) -->
@@ -410,6 +419,6 @@
   <p class="img-zoom-hint">دوس في أي مكان للإغلاق 🍎</p>
 </div>
 
-<script type="module" src="app.js?v=40"></script>
+<script type="module" src="app.js?v=42"></script>
 </body>
 </html>
