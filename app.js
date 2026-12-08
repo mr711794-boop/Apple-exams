@@ -570,6 +570,127 @@ function escSvg(s) {
   return String(s ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 }
 
+// ---------- v46: تقرير الطالب + سهم اتجاه المستوى ----------
+// المستر طلب (2026-12-08): التقرير يظهر للطالب كمان، والرسم يبقى سهم
+// بيوري اتجاه المستوى (طالع أخضر / نازل أحمر / ثابت كهرماني) — مش أعمدة.
+// تقرير طالب واحد بس: نفس قواعد التقرير الأسبوعي للمدرس (آخر 7 أيام،
+// «امتحن» = submitted/graded اتسلمت جوّه الفترة، اللي مستني تصحيح
+// المقالي بيظهر «مستني التصحيح» ومش بيدخل النسبة الكلية خالص).
+// الفلترة بـ studentId هنا دفاع إضافي: الاستعلام أصلًا مربوط بـ uid
+// الطالب نفسه، ودي طبقة تانية عشان الطالب ما يشوفش غير درجاته هو بس.
+// attempts: محاولات الطالب — examTotals: Map examId -> {title, total}
+// بيرجع {exams: [{examId, title, score, total, pct, graded, submittedMs}]
+//   مرتبة زمنيًا (الأقدم الأول — عشان السهم)، takenCount, pendingCount,
+//   totalPct (null لو مفيش درجة نهائية), range}
+export function computeStudentReport(attempts, examTotals, nowMs, studentId) {
+  const { startMs, endMs, label } = weekRange(nowMs, 0);
+  const tsMs = (ts) => {
+    if (!ts) return null;
+    if (typeof ts === "number") return ts;
+    if (typeof ts.seconds === "number") return ts.seconds * 1000;
+    const t = new Date(ts).getTime();
+    return Number.isNaN(t) ? null : t;
+  };
+  const exams = [];
+  let pendingCount = 0, gradedScore = 0, gradedTotal = 0;
+  (attempts || []).forEach(a => {
+    if (!a || a.studentId !== studentId) return;
+    if (a.status !== "submitted" && a.status !== "graded") return;
+    const t = tsMs(a.submittedAt);
+    if (t == null || t < startMs || t > endMs) return;
+    const info = examTotals?.get?.(a.examId) || { title: "امتحان", total: 0 };
+    const graded = typeof a.finalScore === "number";
+    const total = info.total || 0;
+    if (graded) { gradedScore += a.finalScore; gradedTotal += total; }
+    else pendingCount += 1;
+    exams.push({
+      examId: a.examId, title: info.title || "امتحان",
+      score: graded ? a.finalScore : null, total,
+      pct: graded && total > 0 ? Math.round((a.finalScore / total) * 100) : null,
+      graded, submittedMs: t
+    });
+  });
+  exams.sort((a, b) => a.submittedMs - b.submittedMs);
+  return {
+    exams,
+    takenCount: exams.length,
+    pendingCount,
+    totalPct: gradedTotal > 0 ? Math.round((gradedScore / gradedTotal) * 100) : null,
+    range: { startMs, endMs, label }
+  };
+}
+
+// اتجاه المستوى من أول درجة نهائية لآخر واحدة: فرق أكتر من نقطتين
+// يبقى طالع/نازل، غير كده ثابت. أقل من درجتين = ثابت (مفيش اتجاه).
+export function trendDirection(points) {
+  const graded = (points || []).filter(p => p && typeof p.pct === "number");
+  if (graded.length < 2) return "flat";
+  const diff = graded[graded.length - 1].pct - graded[0].pct;
+  if (diff > 2) return "up";
+  if (diff < -2) return "down";
+  return "flat";
+}
+export function trendColor(dir) {
+  return dir === "up" ? "#3fae4a" : dir === "down" ? "#e63a2e" : "#d9a441";
+}
+
+// رسم سهم الاتجاه (SVG نقي، من غير مكتبة): نسب الامتحانات النهائية
+// بالترتيب الزمني كنقط على مسار بينتهي برأس سهم بلون الاتجاه.
+// points: [{label, pct (null = مستني تصحيح — بيخرج من المسار)}]
+// كل نقطة عليها النسبة فوقها وعنوان الامتحان تحتها. مفيش درجات
+// نهائية = بيرجع "" والمتصل يعرض «لا توجد درجات بعد».
+export function buildArrowChartSVG(points) {
+  const pts = (points || []).filter(p => p && typeof p.pct === "number");
+  if (!pts.length) return "";
+  const SLOT = 78, PAD_X = 36, TOP = 32, PLOT_H = 104, LABEL_H = 36;
+  const W = Math.max(360, PAD_X * 2 + (pts.length - 1) * SLOT);
+  const H = TOP + PLOT_H + LABEL_H;
+  const baseY = TOP + PLOT_H;
+  const x = (i) => pts.length === 1 ? W / 2 : PAD_X + i * ((W - PAD_X * 2) / (pts.length - 1));
+  const y = (pct) => baseY - (Math.min(100, Math.max(0, pct)) / 100) * PLOT_H;
+  const color = trendColor(trendDirection(pts));
+  const coords = pts.map((p, i) => ({ cx: x(i), cy: y(p.pct), pct: p.pct, label: String(p.label || "امتحان") }));
+  // مسار السهم: من أول نقطة لآخر نقطة (نقطة واحدة = سهم أفقي قصير حواليها)
+  let pathD, tipX, tipY, ang;
+  if (coords.length === 1) {
+    const c = coords[0];
+    pathD = `M ${c.cx - 30} ${c.cy} L ${c.cx + 18} ${c.cy}`;
+    tipX = c.cx + 30; tipY = c.cy; ang = 0;
+  } else {
+    const last = coords[coords.length - 1], prev = coords[coords.length - 2];
+    ang = Math.atan2(last.cy - prev.cy, last.cx - prev.cx);
+    tipX = last.cx + Math.cos(ang) * 14;
+    tipY = last.cy + Math.sin(ang) * 14;
+    pathD = coords.map((c, i) => `${i === 0 ? "M" : "L"} ${c.cx} ${c.cy}`).join(" ");
+  }
+  // رأس السهم: مثلث عند الطرف باتجاه آخر قطعة
+  const AH = 13, AW = 6.5;
+  const bx = tipX - Math.cos(ang) * AH, by = tipY - Math.sin(ang) * AH;
+  const px = -Math.sin(ang) * AW, py = Math.cos(ang) * AW;
+  const head = `<polygon points="${tipX},${tipY} ${bx + px},${by + py} ${bx - px},${by - py}" fill="${color}"/>`;
+  const mid50Y = y(50);
+  const grid = `<line x1="${PAD_X - 14}" y1="${baseY}" x2="${W - PAD_X + 14}" y2="${baseY}" stroke="#d8cdb2" stroke-width="1.5"/>`
+    + `<line x1="${PAD_X - 14}" y1="${mid50Y}" x2="${W - PAD_X + 14}" y2="${mid50Y}" stroke="#e3d9c2" stroke-width="1" stroke-dasharray="4 4"/>`;
+  const dots = coords.map(c => {
+    const band = bandColor(pctBand(c.pct));
+    const title = c.label.length > 18 ? c.label.slice(0, 17) + "…" : c.label;
+    const labelX = Math.min(Math.max(c.cx, 58), W - 58); // عنوان طويل عند أول/آخر نقطة ما يطلعش برّه الرسم
+    return `<circle cx="${c.cx}" cy="${c.cy}" r="5" fill="${band}" stroke="#fffaf0" stroke-width="2"/>`
+      + `<text x="${c.cx}" y="${c.cy - 12}" text-anchor="middle" font-size="13" font-weight="bold" fill="${band}">${c.pct}%</text>`
+      + `<text x="${labelX}" y="${baseY + 20}" text-anchor="middle" font-size="11" fill="#23202a">${escSvg(title)}</text>`;
+  }).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="سهم اتجاه المستوى">${grid}<path d="${pathD}" fill="none" stroke="${color}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>${head}${dots}</svg>`;
+}
+// تعليق الاتجاه تحت السهم (فاضي لو أقل من درجتين نهائيتين)
+export function trendCaption(points) {
+  const graded = (points || []).filter(p => p && typeof p.pct === "number");
+  if (graded.length < 2) return "";
+  const dir = trendDirection(graded);
+  return dir === "up" ? "⬆️ مستواك بيتحسن، كمّل كده 🍎"
+    : dir === "down" ? "⬇️ مستواك نازل شوية — ركّز وراجع أكتر"
+    : "➡️ مستواك ثابت — خطوة صغيرة لقدام كل مرة";
+}
+
 // ---------- 13. درع التصوير — إصلاح v44 ----------
 // المشكلة (طالبة حقيقية 2026-12-07): التصوير كان بيطردها من الامتحان.
 // السبب المثبت من الكود: الدرع كان مربوط بوقت (3 دقائق من الضغطة)
@@ -2756,7 +2877,7 @@ async function renderWeeklyReport() {
             <div class="item-sub">امتحانات: ${r.takenCount} — النسبة الكلية: ${r.totalPct == null ? "—" : r.totalPct + "%"}${r.pendingCount ? ` — ⏳ مستني التصحيح: ${r.pendingCount}` : ""}${r.takenCount === 0 ? " — ممتحنش الأسبوع ده" : ""}</div>
             ${r.exams.map(e => `<div class="item-sub">• ${esc(e.title)}: ${e.graded ? `${e.score}/${e.total} (${e.pct ?? "—"}%)` : "مستني التصحيح"}</div>`).join("")}
           </div>
-          <div class="item-actions"><button class="btn btn-ghost btn-small" data-trend="${r.student.id}" type="button">📈 اتجاه المستوى</button></div>
+          <div class="item-actions"><button class="btn btn-ghost btn-small" data-trend="${r.student.id}" type="button">📊 اتجاه المستوى</button></div>
           <div id="trend-${r.student.id}"></div>
         </div>`).join("")}`).join("");
     list.querySelectorAll("[data-trend]").forEach(b => b.addEventListener("click", () => {
@@ -2765,7 +2886,12 @@ async function renderWeeklyReport() {
       if (!box || !row) return;
       if (box.innerHTML) { box.innerHTML = ""; return; }
       if (!row.exams.length) { box.innerHTML = `<p class="hint">ممتحنش الأسبوع ده — مفيش درجات.</p>`; return; }
-      box.innerHTML = `<div class="trend-box chart-wrap">${buildBarChartSVG(row.exams.map(e => ({ label: e.title, pct: e.pct })))}</div>`;
+      // v46: سهم اتجاه المستوى بدل الأعمدة (طلب المستر: سهم مش أعمدة)
+      const arrow = buildArrowChartSVG(row.exams.map(e => ({ label: e.title, pct: e.pct })));
+      const caption = trendCaption(row.exams);
+      box.innerHTML = arrow
+        ? `<div class="trend-box chart-wrap">${arrow}${caption ? `<p class="hint trend-caption">${esc(caption)}</p>` : ""}</div>`
+        : `<p class="hint">⏳ مستني التصحيح — مفيش درجات نهائية لسه.</p>`;
     }));
     const copyText = buildWeeklyCopyText(groups, range.label);
     $("copyWeeklyBtn").onclick = async () => {
@@ -3278,6 +3404,55 @@ async function renderStudentExams() {
     b.addEventListener("click", () => startExam(b.dataset.start)));
   $("studentExamsList").querySelectorAll("[data-result]").forEach(b =>
     b.addEventListener("click", () => showResult(b.dataset.result)));
+  // v46: تقرير الطالب — من غير انتظار (الدخول التلقائي للامتحان أهم)
+  renderStudentReport(exams, attempts).catch(() => {});
+}
+
+// ---------- v46: تقرير الطالب الأسبوعي (سهم المستوى) ----------
+// بيظهر في شاشة الطالب درجاته هو بس (آخر 7 أيام، نفس قواعد تقرير
+// المدرس): الامتحانات + النسبة الكلية + سهم اتجاه المستوى. بيستخدم
+// الامتحانات والمحاولات اللي renderStudentExams حمّلتهم أصلًا (مفيش
+// قراءة محاولات/امتحانات زيادة)، وبيقرأ أسئلة الامتحانات اللي الطالب
+// سلّمها الأسبوع ده بس عشان مجموع الدرجات — وبيتخزن في كاش عشان
+// إعادة الرسم ما تعيدش القراءة (ترشيد قراءات Firestore).
+const studentReportTotalsCache = new Map(); // examId -> total marks
+async function renderStudentReport(exams, attempts) {
+  const box = $("studentReport");
+  if (!box || !session || session.role !== "student") return;
+  try {
+    const { startMs, endMs } = weekRange(Date.now(), 0);
+    const tsMs = (ts) => (ts && typeof ts.seconds === "number" ? ts.seconds * 1000 : null);
+    const weekExamIds = [...new Set((attempts || []).filter(a =>
+      a.studentId === session.studentId &&
+      (a.status === "submitted" || a.status === "graded") &&
+      tsMs(a.submittedAt) != null && tsMs(a.submittedAt) >= startMs && tsMs(a.submittedAt) <= endMs
+    ).map(a => a.examId))];
+    const examTotals = new Map();
+    await Promise.all(weekExamIds.map(async (eid) => {
+      const ex = (exams || []).find(x => x.id === eid);
+      if (!studentReportTotalsCache.has(eid)) {
+        const qs = await getQuestions(eid);
+        studentReportTotalsCache.set(eid, qs.reduce((s, q) => s + q.marks, 0));
+      }
+      examTotals.set(eid, { title: ex?.title || "امتحان", total: studentReportTotalsCache.get(eid) });
+    }));
+    const report = computeStudentReport(attempts, examTotals, Date.now(), session.studentId);
+    const arrow = buildArrowChartSVG(report.exams.map(e => ({ label: e.title, pct: e.pct })));
+    const caption = trendCaption(report.exams);
+    const totalLine = report.totalPct == null
+      ? `<p class="hint">لا توجد درجات بعد${report.pendingCount ? " — ⏳ مستني تصحيح المقالي" : ""}</p>`
+      : `<p class="report-total">النسبة الكلية الأسبوع ده: <strong>${report.totalPct}%</strong> — امتحانات: ${report.takenCount}${report.pendingCount ? ` — ⏳ مستني التصحيح: ${report.pendingCount}` : ""}</p>`;
+    const list = report.exams.map(e => `
+      <div class="list-item"><div class="item-main">
+        <span class="item-title">${esc(e.title)}</span>
+        <div class="item-sub">${e.graded ? `${e.score}/${e.total} (${e.pct ?? "—"}%)` : "⏳ مستني التصحيح"}</div>
+      </div></div>`).join("");
+    box.innerHTML = totalLine
+      + (arrow ? `<div class="chart-wrap">${arrow}${caption ? `<p class="hint trend-caption">${esc(caption)}</p>` : ""}</div>` : "")
+      + (list || `<p class="hint">ممتحنتش الأسبوع ده لسه 🍎</p>`);
+  } catch {
+    box.innerHTML = `<p class="hint">معرفناش نحمّل تقريرك دلوقتي — حدّث الصفحة وحاول تاني.</p>`;
+  }
 }
 
 async function renderStudentNotifications() {

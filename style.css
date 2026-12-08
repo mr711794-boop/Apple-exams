@@ -484,3 +484,7 @@ body.exam-blur #examQuestions{filter:blur(14px);opacity:.04}
 .trend-box{margin:8px 0}
 #notTakenPanel .card{margin-top:12px}
 #weeklyChartWrap .class-group-title{margin-top:14px}
+
+/* v46: تقرير الطالب + سهم اتجاه المستوى */
+.report-total{margin:4px 0 2px;font-size:15px}
+.trend-caption{text-align:center;margin:2px 0 0}
