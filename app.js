@@ -1372,15 +1372,11 @@ async function studentLogin() {
 }
 
 // v41 (W4): إلغاء اشتراك الإشعارات عند الخروج — أفضل محاولة، مش شرط للخروج.
-// بيلغي الاشتراك من المتصفح نفسه وبيمسح مستند pushSubscriptions بتاع الطالب
-// (مستند المدرس اسمه "teacher") عشان ما توصلوش إشعارات بعد ما يخرج.
+// بيمسح مستند pushSubscriptions بتاع الطالب (مستند المدرس اسمه "teacher") عشان
+// ما توصلوش إشعارات بعد ما يخرج. اشتراك المتصفح نفسه بيتساب زي ما هو: إلغاؤه
+// كان بيخلي الطالب يضطر يفعّل الإشعارات من جديد بعد كل خروج.
 async function unsubscribePush() {
   try {
-    if ("serviceWorker" in navigator && "PushManager" in window) {
-      const reg = await navigator.serviceWorker.getRegistration();
-      const sub = reg ? await reg.pushManager.getSubscription() : null;
-      if (sub) await sub.unsubscribe();
-    }
     const pushDocId = session?.role === "teacher" ? "teacher" : session?.studentId;
     if (db && pushDocId) await deleteDoc(doc(db, "pushSubscriptions", pushDocId));
   } catch { /* تجاهل — الخروج بيكمل عادي */ }
@@ -3329,7 +3325,7 @@ const autoResumeFailedExams = new Set();
 async function renderStudentExams() {
   const [exams, attemptsSnap] = await Promise.all([
     getExams(),
-    getDocs(query(collection(db, "attempts"), where("uid", "==", currentUid())))
+    getDocs(query(collection(db, "attempts"), where("studentId", "==", session.studentId)))
   ]);
   const attempts = attemptsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
   const now = new Date();
