@@ -280,6 +280,31 @@ export function normalizeArabicName(name) {
     .toLowerCase();
 }
 
+// v47: صيغ الكود المحتملة للبحث في loginIndex.
+// الأكواد الجديدة XY كلها حروف كبيرة، لكن الأكواد القديمة مختلطة
+// الحالة (St21 / Test01) ومستندها في loginIndex بالحالة الأصلية —
+// وتكبير الكود قبل البحث (v41) كان بيخليها مش موجودة أبدًا، فكل
+// طالب كوده بيبدأ بـ St ما يقدرش يدخل. البحث بيجرب: زي ما اتكتب،
+// ثم حروف كبيرة، ثم صيغة St (أول حرف كبير والباقي صغير).
+export function codeVariants(code) {
+  const raw = String(code ?? "").trim();
+  if (!raw) return [];
+  const upper = raw.toUpperCase();
+  const capitalized = raw.charAt(0).toUpperCase() + raw.slice(1).toLowerCase();
+  return [...new Set([raw, upper, capitalized])];
+}
+
+// بحث في loginIndex بكل صيغ الكود — getFn(code) بيرجع بيانات المستند
+// أو null. بيرجع { code: الصيغة اللي لقيناها فعلًا, data } أو null،
+// عشان الجلسة وتحديث الـuid يستخدموا اسم المستند الحقيقي.
+export async function lookupLoginIndexWith(getFn, code) {
+  for (const variant of codeVariants(code)) {
+    const data = await getFn(variant);
+    if (data) return { code: variant, data };
+  }
+  return null;
+}
+
 // توليد كود طالب جديد (8 حروف: بادئة + 6 عشوائية) من crypto.getRandomValues.
 // randomValues اختياري — حقن لمولّد عشوائي في الاختبارات بس؛
 // في المتصفح بيستخدم crypto العام. انحياز الـ modulo ضئيل (256 ٪ 31)
@@ -1112,9 +1137,11 @@ async function init() {
       // بتتعاد مقارنتها مع loginIndex بالكود قبل ما تتستعاد. أي اختلاف
       // (طالب اتحذف / اتغير اسمه أو صفه / كود اتبدل) = دخول من جديد.
       if (!session.code) throw new Error("stored session has no code");
-      const idxSnap = await getDoc(doc(db, "loginIndex", String(session.code).trim().toUpperCase()));
-      if (!validateRestoredSession(session, idxSnap.exists() ? idxSnap.data() : null))
+      // v47: البحث بكل صيغ حالة الكود (St21 مش ST21) زي تسجيل الدخول.
+      const foundIdx = await lookupLoginIndex(session.code);
+      if (!validateRestoredSession(session, foundIdx ? foundIdx.data : null))
         throw new Error("stored session does not match loginIndex");
+      session.code = foundIdx.code;
       session.uid = auth.currentUser.uid; saveSession();
       // v43: الجلسة المستعادة ما كانتش بتكتب uidLinks أبدًا — فلو الـuid
       // المجهول اتغير (متصفح جديد / مسح بيانات)، الطالب بيدخل الامتحان
@@ -1289,25 +1316,35 @@ async function teacherLogin() {
   }
 }
 
+// v47: بحث loginIndex بكل صيغ حالة الكود — بيرجع { code, data } أو null.
+async function lookupLoginIndex(code) {
+  return lookupLoginIndexWith(async (variant) => {
+    const snap = await getDoc(doc(db, "loginIndex", variant));
+    return snap.exists() ? snap.data() : null;
+  }, code);
+}
+
 async function studentLogin() {
   clearError();
-  // v41 (W4): الكود بيتقص ويتكبّر قبل البحث — XYab12 == xyAB12.
-  const code = $("studentCode").value.trim().toUpperCase();
+  // v47: الكود بيتقص بس — البحث بيجرب كل صيغ الحالة (St21 / ST21 / st21)
+  // عشان الأكواد القديمة مختلطة الحالة تدخل زي الجديدة XY.
+  const codeIn = $("studentCode").value.trim();
   const nameIn = $("studentName").value.trim();
   const err = $("studentLoginError");
   hide(err);
   // v41 (W4): رسالة خطأ واحدة عامة لكل حالات فشل الدخول — ما بتفرّقش
   // بين كود غلط واسم غلط (ولا حقل فاضي)، عشان محدش يعرف أنهي جزء اللي فشل.
-  if (!nameIn || !code) { err.textContent = LOGIN_ERROR_MESSAGE; show(err); return; }
+  if (!nameIn || !codeIn) { err.textContent = LOGIN_ERROR_MESSAGE; show(err); return; }
   try {
     // تسجيل Anonymous تلقائي ورا الكواليس (الشكل قدام الطالب زي ما هو: اسم + كود)
     if (!auth.currentUser || !auth.currentUser.isAnonymous) {
       if (auth.currentUser) await signOut(auth);
       await signInAnonymously(auth);
     }
-    const snap = await getDoc(doc(db, "loginIndex", code));
-    if (!snap.exists()) { err.textContent = LOGIN_ERROR_MESSAGE; show(err); return; }
-    const d = snap.data();
+    const found = await lookupLoginIndex(codeIn);
+    if (!found) { err.textContent = LOGIN_ERROR_MESSAGE; show(err); return; }
+    const code = found.code;
+    const d = found.data;
     // v41 (W4): مقارنة الاسم بعد التطبيع العربي (أإآ→ا، ة→ه، ى→ي، من غير
     // تشكيل/تطويل/مسافات) — الأصل زي ما هو بيتخزن، المقارنة بس اللي مطبّعة.
     if (normalizeArabicName(d.name) !== normalizeArabicName(nameIn)) {
