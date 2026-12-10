@@ -42,7 +42,7 @@ export function isFirebaseConfigured() {
 // ---------- (ب) جلسات الامتحان على السيرفر — من exam-session.js ----------
 export const MAX_HIDDEN_TOTAL_MS = 180000;
 // الحد الأقصى لعدد مرات فتح الكاميرا/المعرض لتصوير إجابة مقالي في المحاولة الواحدة.
-export const MAX_CAMERA_PICKS = 5;
+export const MAX_CAMERA_PICKS = 30;
 // فترة السماح لكل مرة خروج (من v36 — زي ما هي).
 export const HIDE_GRACE_MS = 60000;
 
@@ -726,7 +726,7 @@ export function trendCaption(points) {
 // (أو الإلغاء يتأكد) والصفحة ترجع ظاهرة. بحد أقصى 10 دقائق للّقطة
 // الواحدة (حارس)، وبحد 5 لقطات للمحاولة (العدّاد بيتحفظ في الجلسة
 // عشان يفضل بعد تحديث الصفحة).
-export const CAMERA_SHIELD_MAX_MS = 600000; // 10 دقائق
+export const CAMERA_SHIELD_MAX_MS = 1800000; // 10 دقائق
 export function cameraShieldActive(pickingImage, pickingSince, nowMs) {
   if (!pickingImage) return false;
   return nowMs - pickingSince < CAMERA_SHIELD_MAX_MS;
