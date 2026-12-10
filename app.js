@@ -40,11 +40,11 @@ export function isFirebaseConfigured() {
 }
 
 // ---------- (ب) جلسات الامتحان على السيرفر — من exam-session.js ----------
-export const MAX_HIDDEN_TOTAL_MS = 60000;
+export const MAX_HIDDEN_TOTAL_MS = 180000;
 // الحد الأقصى لعدد مرات فتح الكاميرا/المعرض لتصوير إجابة مقالي في المحاولة الواحدة.
 export const MAX_CAMERA_PICKS = 5;
 // فترة السماح لكل مرة خروج (من v36 — زي ما هي).
-export const HIDE_GRACE_MS = 15000;
+export const HIDE_GRACE_MS = 60000;
 
 // معرّف مستند الجلسة: examSessions/{studentId}_{examId}
 export function examSessionId(studentId, examId) {
@@ -2770,13 +2770,15 @@ async function renderResults() {
     .filter(a => a.status !== "reset")
     .sort((a, b) => (b.finalScore ?? -1) - (a.finalScore ?? -1));
 
+  // نسبة الطالب جنب المجموع في قايمة النتائج (v50)
+  const pctLabel = (score, total) => (score == null || !total) ? "" : ` (${Math.round((score / total) * 100)}%)`;
   list.innerHTML = attempts.map(a => `
     <div class="list-item">
       <div class="item-main">
         <span class="item-title">${esc(studentName(a.studentId))}</span>
         <span class="status-chip ${a.status === "graded" ? "status-done" : a.status === "superseded" ? "status-auto" : "status-pending"}">${a.status === "graded" ? "درجة نهائية" : a.status === "superseded" ? "مستبدَلة — أُعيد فتحها تلقائيًا" : "مستني تصحيح المقالي"}</span>
         ${a.reentryCount ? `<span class="status-chip status-auto">استكمال تلقائي ×${a.reentryCount} 🍎</span>` : ""}
-        <div class="item-sub">الاختياري: ${a.mcqScore ?? "—"} — المجموع: ${a.finalScore ?? a.mcqScore ?? "—"} من ${totalMarks} — سلّم: ${fmtDate(a.submittedAt)} — من ${fmtTime(a.startedAt)} إلى ${fmtTime(a.submittedAt)} — مدة الامتحان: ${fmtDuration(a.durationSec)} — التليفون: ${esc(a.deviceName || "—")} — مرات الخروج: ${formatViolations(a.violations)}${a.violations ? ` (مجموع وقت الخروج: ${fmtDuration(Math.round((a.hiddenTotalMs || 0) / 1000))})` : ""}</div>
+        <div class="item-sub">الاختياري: ${a.mcqScore ?? "—"} — المجموع: ${a.finalScore ?? a.mcqScore ?? "—"} من ${totalMarks}${pctLabel(a.finalScore ?? a.mcqScore, totalMarks)} — سلّم: ${fmtDate(a.submittedAt)} — من ${fmtTime(a.startedAt)} إلى ${fmtTime(a.submittedAt)} — مدة الامتحان: ${fmtDuration(a.durationSec)} — التليفون: ${esc(a.deviceName || "—")} — مرات الخروج: ${formatViolations(a.violations)}${a.violations ? ` (مجموع وقت الخروج: ${fmtDuration(Math.round((a.hiddenTotalMs || 0) / 1000))})` : ""}</div>
       </div>
       <div class="item-actions">
         <button class="btn btn-ghost btn-small" data-answers="${a.id}" type="button">عرض الإجابات 🍎</button>
@@ -3775,13 +3777,13 @@ function beginHiddenGrace() {
   examRun.violations++;
   examRun.hiddenSince = Date.now();
   const warn = $("violationsWarn");
-  warn.textContent = "خرجت من شاشة الامتحان — لو ما رجعتش خلال 15 ثانية هيتم التسليم تلقائيًا منعًا للغش.";
+  warn.textContent = "خرجت من شاشة الامتحان — لو ما رجعتش خلال دقيقة هيتم التسليم تلقائيًا منعًا للغش.";
   show(warn);
   examRun.hideTimer = setTimeout(() => {
     if (!examRun || examRun.submitted) return;
     examRun.hideTimer = null;
     submitExam(true);
-  }, 15000);
+  }, HIDE_GRACE_MS);
 }
 
 // v44: حارس انتهاء درع التصوير — بعد 10 دقائق في الكاميرا من غير رجوع،
@@ -4241,7 +4243,7 @@ async function submitExam(auto, reason) {
   const hiddenTotalMs = examRun.hiddenTotalMs || 0;
   // رسالة سبب التسليم التلقائي (بتظهر بعد ما النتيجة تظهر — شوف آخر التسليم)
   const noteSubmitReason = () => {
-    if (reason === "cumulative-hidden") showError("تجاوزت مدة الخروج المسموحة (60 ثانية) — تم تسليم الامتحان تلقائيًا.");
+    if (reason === "cumulative-hidden") showError("تجاوزت مدة الخروج المسموحة (3 دقايق) — تم تسليم الامتحان تلقائيًا.");
   };
 
   // v41: درجة الاختياري ما بتتحسبش هنا خالص — مستندات الأسئلة مفيهاش correctIndex
