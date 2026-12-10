@@ -3992,6 +3992,7 @@ function handleEssayImage(inp, onDone) {
       canvas.height = Math.round(img.height * scale);
       canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
       const dataUrl = canvas.toDataURL("image/jpeg", 0.7);
+      if (Object.entries(examRun.answerImages || {}).reduce((s, kv) => kv[0] === qid ? s : s + String(kv[1] || "").length, 0) + dataUrl.length > 850000) { fail("الصور وصلت للحد الأقصى — امسح صورة قديمة الأول أو صوّر ورقتين مع بعض."); return; }
       examRun.answerImages[qid] = dataUrl;
       scheduleProgressSave(); // v42: حفظ تدريجي للصورة في الجلسة (لو دخلت تحت السقف)
       if (prev) { prev.src = dataUrl; show(prev); }
