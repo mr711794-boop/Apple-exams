@@ -3985,7 +3985,7 @@ function handleEssayImage(inp, onDone) {
     img.onerror = () => fail("الصورة ما اتقرتش — جرّب تاني.");
     img.onload = () => {
       // التصغير عند الالتقاط زي ما هو: أقصى عرض 1000px وجودة 0.7
-      const maxW = 1000;
+      const maxW = 800;
       const scale = Math.min(1, maxW / img.width);
       const canvas = document.createElement("canvas");
       canvas.width = Math.round(img.width * scale);
