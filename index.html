@@ -6,7 +6,7 @@
 <title>امتحانات التفاحة — المستر محمد رمضان</title>
 <meta name="description" content="منصة امتحانات المستر محمد رمضان (مستر فيزيا) لطلبة السنتر والمنصة">
 <link rel="icon" href="logo.jpg?v=3">
-<link rel="stylesheet" href="style.css?v=47">
+<link rel="stylesheet" href="style.css?v=53">
 </head>
 <body>
 
@@ -156,6 +156,8 @@
       <div class="card">
         <h3>الطلبة</h3>
         <label class="field"><span>🍎 فلترة حسب الصف</span><select id="studentsFilterClass"></select></label>
+        <label class="field"><span>🔍 بحث عن طالب</span><input id="studentSearch" type="search" placeholder="اكتب جزء من اسم الطالب أو الكود" autocomplete="off" enterkeyhint="search"></label>
+        <p id="studentSearchInfo" class="hint hidden"></p>
         <div id="studentsList" class="list"></div>
         <button id="syncLoginIndexBtn" class="btn btn-ghost btn-small" type="button">🔄 مزامنة فهرس دخول الطلبة</button>
         <p id="syncLoginIndexMsg" class="hint hidden"></p>
@@ -438,7 +440,7 @@
 </main>
 
 <footer class="footer">
-  <p>امتحانات التفاحة — المستر محمد رمضان (مستر فيزيا) — <span class="version-stamp">v52</span></p>
+  <p>امتحانات التفاحة — المستر محمد رمضان (مستر فيزيا) — <span class="version-stamp">v53</span></p>
 </footer>
 
 <!-- تكبير صورة السؤال: نافذة داخل نفس الصفحة (من غير تنقّل ولا نافذة جديدة) -->
@@ -448,6 +450,6 @@
   <p class="img-zoom-hint">دوس في أي مكان للإغلاق 🍎</p>
 </div>
 
-<script type="module" src="app.js?v=52"></script>
+<script type="module" src="app.js?v=53"></script>
 </body>
 </html>

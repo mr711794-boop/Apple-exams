@@ -1196,6 +1196,12 @@ function bindEvents() {
     navigator.clipboard?.writeText($("bulkImportResult").value).catch(() => document.execCommand("copy"));
   });
   $("studentsFilterClass").addEventListener("change", renderStudents);
+  // v53 — البحث بيفلتر من الكاش على طول (من غير قراءة من فايرستور مع كل حرف)
+  const studentSearchEl = $("studentSearch");
+  if (studentSearchEl) {
+    studentSearchEl.addEventListener("input", paintStudents);
+    studentSearchEl.addEventListener("search", paintStudents);
+  }
 
   // الامتحانات
   $("createExamBtn").addEventListener("click", createExam);
@@ -1650,14 +1656,42 @@ async function bulkImportStudents() {
   }
 }
 
+// v53 — بحث عن طالب: قايمة الطلبة بتتحمّل من فايرستور مرة واحدة (studentsCache)،
+// والفلترة (الصف + البحث بالاسم أو الكود) بترسم من الكاش — من غير قراءة
+// جديدة من فايرستور مع كل حرف بيكتبه المستر.
+let studentsCache = [];
+let classesCache = [];
+
 async function renderStudents() {
+  const [classes, snap] = await Promise.all([getClasses(), getDocs(collection(db, "students"))]);
+  classesCache = classes;
+  studentsCache = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+  paintStudents();
+}
+
+function paintStudents() {
   const filter = $("studentsFilterClass").value;
-  const classes = await getClasses();
-  const snap = await getDocs(collection(db, "students"));
-  let students = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+  const typed = ($("studentSearch")?.value || "").trim();
+  const q = normalizeArabicName(typed);
+  let students = studentsCache;
   if (filter) students = students.filter(s => s.classId === filter);
+  if (q) {
+    const typedLower = typed.toLowerCase();
+    students = students.filter(s =>
+      normalizeArabicName(s.name).includes(q) || String(s.code || "").toLowerCase().includes(typedLower));
+  }
+
+  const info = $("studentSearchInfo");
+  if (info) {
+    if (!q) { info.textContent = ""; info.classList.add("hidden"); }
+    else {
+      info.textContent = students.length ? `نتيجة البحث: ${students.length} طالب` : `مفيش طالب فيه «${typed}»`;
+      info.classList.remove("hidden");
+    }
+  }
+
   // v44: الطلبة متجمعين حسب الصف، ومرتبين أبجديًا جوّه كل صف — مش كله على بعضه.
-  const groups = groupStudentsByClass(students, classes);
+  const groups = groupStudentsByClass(students, classesCache);
   $("studentsList").innerHTML = groups.map(g => `
     <h4 class="class-group-title">🍎 ${esc(g.className)} (${g.students.length})</h4>
     ${g.students.map(s => `
@@ -1670,7 +1704,7 @@ async function renderStudents() {
         <button class="btn btn-small" data-edit-student="${s.id}" type="button">تعديل</button>
         <button class="btn btn-danger btn-small" data-del-student="${s.id}" data-del-code="${esc(s.code)}" type="button">حذف</button>
       </div>
-    </div>`).join("")}`).join("") || `<p class="hint">مفيش طلبة.</p>`;
+    </div>`).join("")}`).join("") || `<p class="hint">${q ? "مفيش طالب مطابق للبحث." : "مفيش طلبة."}</p>`;
   $("studentsList").querySelectorAll("[data-edit-student]").forEach(btn =>
     btn.addEventListener("click", () => {
       const st = students.find(x => x.id === btn.dataset.editStudent);

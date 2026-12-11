@@ -1,13 +1,16 @@
 /* امتحانات التفاحة — ألوان مستوحاة من شعار MR التفاحة */
 :root {
-  --bg: #ede0c8;
-  --bg-soft: #fdf6e7;
-  --card: #fffaf0;
-  --card-border: #e3d9c6;
-  --text: #23202a;
-  --muted: #6b6f7a;
-  --apple-red: #e63a2e;
+  --bg: #f7e7e3;
+  --bg-soft: #fff5f2;
+  --card: #fffdfc;
+  --card-border: #efd0c9;
+  --text: #2a1614;
+  --muted: #6b4f4b;
+  --apple-red: #c8281a;
+  --apple-red-dark: #8f1a10;
+  --apple-red-deep: #7a140c;
   --apple-orange: #f07b3f;
+  --gold: #b07a12;
   --leaf-green: #3fae4a;
   --leaf-green-dark: #2c7a35;
   --warn-bg: #fdf3e0;
@@ -32,8 +35,8 @@ html, body {
 
 /* ---------- الشريط العلوي ---------- */
 .topbar {
-  background: linear-gradient(90deg, #fdf6e7, #efe3cb);
-  border-bottom: 2px solid var(--apple-red);
+  background: linear-gradient(90deg, var(--apple-red-deep), var(--apple-red));
+  border-bottom: 2px solid var(--apple-red-deep);
   position: sticky;
   top: 0;
   z-index: 50;
@@ -52,13 +55,16 @@ html, body {
   width: 44px; height: 44px;
   border-radius: 10px;
   object-fit: cover;
-  border: 1px solid var(--card-border);
+  border: 1px solid rgba(255,255,255,0.55);
 }
 .brand-text { display: flex; flex-direction: column; line-height: 1.25; }
-.brand-text strong { font-size: 1.05rem; color: var(--apple-orange); }
-.brand-text span { font-size: 0.8rem; color: var(--muted); }
+.brand-text strong { font-size: 1.05rem; color: #fff; }
+.brand-text span { font-size: 0.8rem; color: rgba(255,255,255,0.88); }
 .topbar-actions { display: flex; align-items: center; gap: 8px; }
-.who-label { font-size: 0.85rem; color: var(--leaf-green); font-weight: 600; }
+.who-label { font-size: 0.85rem; color: #ffe6c9; font-weight: 600; }
+/* v53 — الثيم الأحمر: أزرار الشريط العلوي فوق الخلفية الحمرا */
+.topbar .btn-ghost { border-color: rgba(255,255,255,0.6); color: #fff; }
+.topbar .btn-ghost:hover { background: rgba(255,255,255,0.16); }
 
 /* ---------- التخطيط العام ---------- */
 .container {
@@ -80,7 +86,7 @@ html, body {
   border-radius: var(--radius);
   padding: 18px;
   margin-bottom: 16px;
-  box-shadow: 0 4px 18px rgba(0,0,0,0.35);
+  box-shadow: 0 4px 18px rgba(122,20,12,0.12);
 }
 .sub-card {
   background: var(--bg-soft);
@@ -90,7 +96,7 @@ html, body {
   margin: 14px 0;
 }
 .card h2, .card h3 { margin-top: 0; }
-.card h3 { color: var(--apple-orange); }
+.card h3 { color: var(--apple-red-dark); }
 .warning-card { border-color: var(--warn-border); background: var(--warn-bg); }
 
 /* ---------- شاشة الدخول ---------- */
@@ -100,7 +106,7 @@ html, body {
   border-radius: 24px;
   object-fit: cover;
   border: 2px solid var(--apple-red);
-  box-shadow: 0 8px 30px rgba(230,58,46,0.35);
+  box-shadow: 0 8px 30px rgba(200,40,26,0.28);
 }
 /* v33 — الفيديو مكان اللوجو الثابت في شاشة الدخول (بيتكرر على طول) */
 .hero-video { display: block; margin: 0 auto; background: #000; }
@@ -123,7 +129,7 @@ html, body {
 .field { display: block; margin-bottom: 12px; }
 .field > span { display: block; font-size: 0.9rem; color: var(--muted); margin-bottom: 4px; }
 input[type="text"], input[type="password"], input[type="number"],
-input[type="tel"], input[type="url"], input[type="datetime-local"],
+input[type="search"], input[type="tel"], input[type="url"], input[type="datetime-local"],
 input[type="file"], select, textarea {
   width: 100%;
   background: var(--bg-soft);
@@ -136,7 +142,7 @@ input[type="file"], select, textarea {
 }
 input:focus, select:focus, textarea:focus {
   outline: none;
-  border-color: var(--apple-orange);
+  border-color: var(--apple-red);
 }
 textarea { resize: vertical; }
 
@@ -148,15 +154,15 @@ textarea { resize: vertical; }
   font-family: inherit;
   cursor: pointer;
   color: #fff;
-  background: #33465e;
+  background: #4a3c3a;
   transition: filter 0.15s ease;
 }
 .btn:hover { filter: brightness(1.15); }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.btn-primary { background: linear-gradient(135deg, var(--apple-red), var(--apple-orange)); }
-.btn-green { background: linear-gradient(135deg, var(--leaf-green-dark), var(--leaf-green)); }
+.btn-primary { background: linear-gradient(135deg, var(--apple-red-deep), var(--apple-red)); }
+.btn-green { background: linear-gradient(135deg, #1f6b2b, var(--leaf-green-dark)); }
 .btn-ghost { background: transparent; border: 1px solid var(--card-border); color: var(--muted); }
-.btn-danger { background: #7a2018; }
+.btn-danger { background: #a32014; }
 .btn-small { padding: 5px 12px; font-size: 0.85rem; }
 .btn-block { width: 100%; }
 .btn-big { padding: 14px; font-size: 1.1rem; margin-top: 10px; }
@@ -168,8 +174,8 @@ textarea { resize: vertical; }
 @media (min-width: 640px) { .grid-2 { grid-template-columns: 1fr 1fr; } }
 
 .hint { color: var(--muted); font-size: 0.88rem; }
-.error-text { color: #c62828; font-size: 0.9rem; }
-.success-text { color: var(--leaf-green); font-size: 0.9rem; }
+.error-text { color: #b3261e; font-size: 0.9rem; }
+.success-text { color: var(--leaf-green-dark); font-size: 0.9rem; }
 
 .alert {
   border-radius: 10px;
@@ -203,7 +209,7 @@ textarea { resize: vertical; }
   white-space: nowrap;
 }
 .tab.active {
-  background: linear-gradient(135deg, var(--apple-red), var(--apple-orange));
+  background: linear-gradient(135deg, var(--apple-red-deep), var(--apple-red));
   color: #fff;
   border-color: transparent;
 }
@@ -323,7 +329,7 @@ textarea { resize: vertical; }
 .timer {
   font-size: 1.7rem;
   font-weight: 800;
-  color: var(--leaf-green);
+  color: var(--leaf-green-dark);
   font-variant-numeric: tabular-nums;
 }
 .timer.low { color: var(--apple-red); }
@@ -348,10 +354,10 @@ textarea { resize: vertical; }
   margin-bottom: 8px;
   cursor: pointer;
 }
-.choice input[type="radio"] { width: 20px; height: 20px; accent-color: var(--apple-orange); flex-shrink: 0; }
-.choice.selected { border-color: var(--apple-orange); background: #fdf0e6; }
-.choice.correct { border-color: var(--leaf-green); background: #e6f4ea; }
-.choice.wrong { border-color: var(--apple-red); background: #fdecea; }
+.choice input[type="radio"] { width: 20px; height: 20px; accent-color: var(--gold); flex-shrink: 0; }
+.choice.selected { border-color: var(--gold); background: #fdf4e3; }
+.choice.correct { border-color: var(--leaf-green-dark); background: #e9f6ec; }
+.choice.wrong { border-color: #b3261e; background: #fdeceb; }
 
 /* منع النسخ أثناء الامتحان */
 .no-copy { user-select: none; -webkit-user-select: none; }
@@ -359,7 +365,7 @@ textarea { resize: vertical; }
 /* ---------- النتيجة ---------- */
 .result-card { text-align: center; }
 .result-logo { width: 90px; height: 90px; border-radius: 18px; object-fit: cover; border: 2px solid var(--apple-red); }
-.score-big { font-size: 2.4rem; font-weight: 800; color: var(--apple-orange); margin: 8px 0; }
+.score-big { font-size: 2.4rem; font-weight: 800; color: var(--apple-red-dark); margin: 8px 0; }
 .review-list { text-align: right; display: flex; flex-direction: column; gap: 12px; margin-top: 16px; }
 .review-item {
   background: var(--bg-soft);
@@ -367,22 +373,22 @@ textarea { resize: vertical; }
   border-radius: 10px;
   padding: 12px;
 }
-.review-item .mark-ok { color: var(--leaf-green); font-weight: 700; }
+.review-item .mark-ok { color: var(--leaf-green-dark); font-weight: 700; }
 .teacher-comment { background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: 10px; padding: 8px 10px; margin-top: 8px; font-weight: 600; }
-.review-item .mark-bad { color: var(--apple-red); font-weight: 700; }
+.review-item .mark-bad { color: #b3261e; font-weight: 700; }
 .review-item .mark-pending { color: #b26a00; font-weight: 700; }
 
 .platform-link {
   display: inline-block;
   margin: 6px 0 12px;
-  color: var(--leaf-green);
+  color: var(--leaf-green-dark);
   font-weight: 700;
   text-decoration: none;
 }
 .platform-link:hover { text-decoration: underline; }
 
 code {
-  background: rgba(255,255,255,0.08);
+  background: rgba(200,40,26,0.09);
   border-radius: 4px;
   padding: 1px 5px;
   font-size: 0.85em;
@@ -418,7 +424,7 @@ body::before{
 .calc-mode button{flex:1;background:#1c2740;color:#e6edf3;border:1px solid #2b3a55;border-radius:8px;padding:7px;cursor:pointer}
 .calc-mode button.on{background:#1f6feb;color:#fff}
 
-.score-pct{font-size:1.6rem;font-weight:700;color:var(--apple-orange);text-align:center}
+.score-pct{font-size:1.6rem;font-weight:700;color:var(--apple-red-dark);text-align:center}
 .score-comment{font-size:1.15rem;font-weight:700;text-align:center;margin:6px 0}
 .calc-panel{background:#1a1d24;border:1px solid #333;border-radius:18px;padding:10px}
 .calc-display{background:#cfe3d8;color:#12211a;font-family:monospace;font-size:22px;border-radius:8px;padding:10px;min-height:34px;text-align:left;direction:ltr}
@@ -449,7 +455,7 @@ body::before{
 .calc-panel{direction:ltr}
 .calc-grid6{direction:ltr}
 /* علامة مائية باسم الطالب + إخفاء المحتوى عند فقدان التركيز */
-.exam-watermark{position:fixed;inset:0;z-index:40;pointer-events:none;display:flex;flex-wrap:wrap;align-content:space-around;justify-content:space-around;opacity:.10;font-size:20px;font-weight:700;color:#8a2b20;transform:rotate(-18deg)}
+.exam-watermark{position:fixed;inset:0;z-index:40;pointer-events:none;display:flex;flex-wrap:wrap;align-content:space-around;justify-content:space-around;opacity:.10;font-size:20px;font-weight:700;color:#a51f14;transform:rotate(-18deg)}
 .exam-watermark span{margin:30px}
 body.exam-blur #examQuestions{filter:blur(14px);opacity:.04}
 
@@ -462,7 +468,7 @@ body.exam-blur #examQuestions{filter:blur(14px);opacity:.04}
 .q-student{font-size:.82rem;color:var(--apple-red);font-weight:700;margin:-2px 0 6px}
 
 /* v21 — الإجابات التفصيلية */
-.version-stamp{font-weight:700;color:var(--apple-orange)}
+.version-stamp{font-weight:700;color:var(--apple-red-dark)}
 .check-field{display:flex;align-items:center;gap:8px;margin:10px 0;font-size:1rem;cursor:pointer}
 .check-field input[type="checkbox"]{width:22px;height:22px;accent-color:var(--leaf-green);flex-shrink:0}
 .solution-video{text-align:right}
@@ -477,7 +483,7 @@ body.exam-blur #examQuestions{filter:blur(14px);opacity:.04}
 .video-embed iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
 
 /* v44 — تجميع الطلبة حسب الصف + التقرير الأسبوعي + الرسم البياني */
-.class-group-title{color:var(--apple-orange);margin:18px 0 6px;font-size:1rem}
+.class-group-title{color:var(--apple-red-dark);margin:18px 0 6px;font-size:1rem}
 .class-group-title:first-child{margin-top:6px}
 .chart-wrap{margin:8px 0 4px}
 .chart-wrap svg{display:block;width:100%;height:auto}
