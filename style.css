@@ -533,3 +533,10 @@ body::before { opacity: .10; }
 .btn-danger { background: #7a140c; color: #fff; border: 2px solid var(--btn-yellow); }
 .calc-toggle { background: var(--btn-green); border: 2px solid var(--btn-yellow); }
 .calc-mode button.on { background: var(--btn-yellow); color: #4a3500; font-weight: 700; }
+
+/* v55 — إبراز اللوجو في الخلفية: نسخة شفافة من اللوجو بوضوح أعلى على الأحمر */
+body::before{
+  background:url('logo-watermark.png') center 52% / min(86vw,620px) no-repeat;
+  opacity:.55;mix-blend-mode:normal;
+  filter:drop-shadow(0 0 18px rgba(255,255,255,.45)) saturate(1.15);
+}
