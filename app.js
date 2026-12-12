@@ -3924,6 +3924,10 @@ async function renderStudentExams() {
   const sessionByExam = new Map(); // examId -> { remainingMs } أو { expired: true } أو { reenter: true, remainingMs }
   autoResumableExams = [];
   await Promise.all(mine.map(async (e) => {
+    // v60: امتحان مقفول/مسودة (امتحان قديم) مفيش دخول تلقائي ولا شارة
+    // «هتدخل الامتحان تلقائيًا» — الشارة للمنشور فعلًا بس، والدخول نفسه
+    // كان بيترفض فالشارة كانت مضللة.
+    if (e.status !== "published") return;
     if (indexErrorExams.has(e.id)) return;
     const liveAttempt = attempts.find(a => a.examId === e.id && a.status !== "reset" && a.status !== "superseded");
     if (liveAttempt && liveAttempt.autoSubmitted !== true) return; // محاولة يدوية نهائية — مفيش جلسة تهم
@@ -3973,7 +3977,7 @@ async function renderStudentExams() {
     // محاولة تلقائية قابلة للاستئناف: الدخول التلقائي هو اللي بيدخل
     // (enterStudent) — القايمة بتعرض شريحة بس، والزر اليدوي بيظهر
     // بس لو الدخول التلقائي فشل قبل كده.
-    if (sessInfo?.reenter || (sessInfo && !attempt && !idx)) {
+    if (e.status === "published" && !notYet && (sessInfo?.reenter || (sessInfo && !attempt && !idx))) {
       action = autoFailed
         ? `<button class="btn btn-green btn-small" data-start="${e.id}" type="button">ادخل الامتحان 🍎</button>`
         : `<span class="status-chip status-auto">⏳ هتدخل الامتحان تلقائيًا 🍎</span>`;
