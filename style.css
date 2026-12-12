@@ -736,3 +736,16 @@ input:focus, select:focus, textarea:focus{ border-color:var(--btn-yellow-dark); 
   html{background:#fff !important}
   body{background:#fff !important;background-image:none !important;min-height:auto !important}
 }
+
+/* v57 — لوجو ووتر مارك في الطباعة: ثابت في نص كل صفحة مطبوعة،
+   باهت وخلف الأسئلة، بالإضافة للوجو الهيدر. */
+@media print{
+  .print-area{position:relative}
+  .print-area::before{
+    content:"";position:fixed;inset:0;z-index:0;pointer-events:none;
+    background:url('logo-watermark.png') center center / 130mm auto no-repeat;
+    opacity:.10;
+    -webkit-print-color-adjust:exact;print-color-adjust:exact;
+  }
+  .print-header,.print-q,.print-footer{position:relative;z-index:1}
+}

@@ -246,6 +246,22 @@ export function uidLinkDecision(existingDoc, studentId) {
   return { ok: false, needCreate: false };
 }
 
+// v58 — إشعارات الطالب مربوطة بالطالب نفسه مش بالجهاز: اختيار نقي
+// قابل للاختبار. بياخد مستندات من استعلام studentId واستعلام uid
+// (لأي إشعارات قديمة) ويدمجهم من غير تكرار، ويفلتر target=student
+// وملكية الطالب (studentId مطابق أو uid الجهاز الحالي)، ويرتب الأحدث.
+export function selectStudentNotifications(docs, studentId, uid) {
+  const byId = new Map();
+  for (const d of docs || []) {
+    if (!d || d.target !== "student") continue;
+    if (d.studentId !== studentId && !(uid && d.uid === uid)) continue;
+    if (!byId.has(d.id)) byId.set(d.id, d);
+  }
+  return [...byId.values()]
+    .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0))
+    .slice(0, 30);
+}
+
 // محاكاة نقية لخطوات ensureUidLink على مخزن وهمي { get(uid), set(uid, data) } —
 // نفس ترتيب الخطوات اللي بيعملها الكود الحقيقي (اقرأ → أنشئ لو مش
 // موجود → اقرأ تاني للتأكيد)، عشان الاختبارات تغطي كل الحالات من
@@ -699,7 +715,7 @@ export function computeStudentReport(attempts, examTotals, nowMs, studentId) {
     if (graded) { gradedScore += a.finalScore; gradedTotal += total; }
     else if (!deleted) pendingCount += 1;
     exams.push({
-      examId: a.examId, title: deleted ? "امتحان محذوف" : (info.title || "امتحان"),
+      examId: a.examId, attemptId: a.id || null, title: deleted ? "امتحان محذوف" : (info.title || "امتحان"),
       score: graded ? a.finalScore : null, total,
       pct: graded && total > 0 ? Math.round((a.finalScore / total) * 100) : null,
       graded, deleted, submittedMs: t
@@ -937,6 +953,24 @@ export function resetConfirmText({ studentName, examTitle, status, finalScore, t
     "الطالب هيقدر يدخل الامتحان من جديد بوقت كامل. متأكد؟"
   ];
   return lines.filter(Boolean).join("\n");
+}
+// v59: امتحانات الطالب المعروضة = المنشورة المتاحة لصفه + أي امتحان
+// قديم الطالب سلّمه فعلًا (محاولة حية مش reset/superseded) حتى لو
+// المستر قفل الامتحان (رجّعه مسودة) أو الطالب اتنقل لصف تاني أو خرج
+// من القائمة المقيدة — عشان يقدر يفتح نتيجته القديمة ويطبعها.
+// الامتحان القديم المقفول ما بيفتحش دخول جديد: startExam بيتحقق من
+// examVisibleToStudent لوحده، والعرض هنا للنتيجة بس.
+export function studentExamList(exams, attempts, classId, studentId) {
+  const attemptedExamIds = new Set((attempts || [])
+    .filter(a => a && a.studentId === studentId && a.status !== "reset" && a.status !== "superseded")
+    .map(a => a.examId));
+  return (exams || []).filter(e => {
+    if (!e) return false;
+    if (attemptedExamIds.has(e.id)) return true;
+    if (e.classId !== classId || e.status !== "published") return false;
+    const allowed = e.allowedStudentIds;
+    return !Array.isArray(allowed) || allowed.length === 0 || allowed.includes(studentId);
+  });
 }
 // ============================================================
 // نهاية الكود المضمّن
@@ -2905,7 +2939,7 @@ async function getPendingEssays() {
   // v48: المحاولات المستنية تصحيح حالتها submitted بس — الاستعلام
   // بيجيب دول بس بدل كل المحاولات في التاريخ (قراءات أقل بكتير)
   const [snap, indexSnap] = await Promise.all([
-    getDocs(query(collection(db, "attempts"), where("status", "==", "submitted"))),
+    getDocs(query(collection(db, "attempts"), where("status", "in", ["submitted", "graded"]))),
     getDocs(collection(db, "attemptIndex"))
   ]);
   const attempts = snap.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -3849,7 +3883,8 @@ async function renderStudentExams() {
   };
   const [exams, attempts] = await Promise.all([getExams(), fetchAttempts()]);
   const now = new Date();
-  const mine = exams.filter(e => e.classId === session.classId && examVisibleToStudent(e, session.studentId));
+  // v59: + الامتحانات القديمة اللي سلّمها حتى لو اتقفلت (للطباعة)
+  const mine = studentExamList(exams, attempts, session.classId, session.studentId);
 
   // فهرس المحاولات (مربوط بالطالب نفسه): بيمنع الدخول التاني حتى من جهاز/متصفح مختلف
   // لو قراءة الفهرس فشلت لامتحان معين (fail-closed): ما نعرضش «ابدأ الامتحان» خالص،
@@ -3951,7 +3986,7 @@ async function renderStudentExams() {
     else if (sessInfo) action = `<button class="btn btn-green btn-small" data-start="${e.id}" type="button">استكمال الامتحان 🍎</button>`;
     else action = `<button class="btn btn-green btn-small" data-start="${e.id}" type="button">ابدأ الامتحان</button>`;
     const subExtra = sessInfo?.reenter ? " — الامتحان اتقفل تلقائيًا وهترجع تكمله: متبقّي " + fmtDuration(Math.round(sessInfo.remainingMs / 1000))
-      : attempt ? " — " + (attempt.status === "graded" ? "الدرجة: " + attempt.finalScore : "سلّمت، مستني تصحيح المقالي")
+      : attempt ? " — " + (e.status !== "published" ? "امتحان قديم — " : "") + (attempt.status === "graded" ? "نتيجتك جاهزة 🍎" : "سلّمت، مستني تصحيح المقالي")
       : idx ? " — سلّمت الامتحان ده قبل كده"
       : sessInfo?.expired ? " — انتهى وقت الامتحان"
       : sessInfo ? " — استكمال الجلسة: متبقّي " + fmtDuration(Math.round(sessInfo.remainingMs / 1000)) : "";
@@ -4012,31 +4047,36 @@ async function renderStudentReport(exams, attempts) {
       <div class="list-item"><div class="item-main">
         <span class="item-title">${esc(e.title)}</span>
         <div class="item-sub">${e.deleted ? "مش محسوب في النسبة" : e.graded ? `${e.score}/${e.total} (${e.pct ?? "—"}%)` : "⏳ مستني التصحيح"}</div>
-      </div></div>`).join("");
+      </div>${e.attemptId && !e.deleted ? `<div class="item-actions"><button class="btn btn-primary btn-small" data-result="${e.attemptId}" type="button">عرض النتيجة</button></div>` : ""}</div>`).join("");
     box.innerHTML = totalLine
       + (arrow ? `<div class="chart-wrap">${arrow}${caption ? `<p class="hint trend-caption">${esc(caption)}</p>` : ""}</div>` : "")
       + (list || `<p class="hint">ممتحنتش الأسبوع ده لسه 🍎</p>`);
+    // v59: من التقرير يقدر يفتح نتيجة امتحان قديم ويطبعها
+    box.querySelectorAll("[data-result]").forEach(b =>
+      b.addEventListener("click", () => showResult(b.dataset.result)));
   } catch {
     box.innerHTML = `<p class="hint">معرفناش نحمّل تقريرك دلوقتي — حدّث الصفحة وحاول تاني.</p>`;
   }
 }
 
 async function renderStudentNotifications() {
-  // v48: الإشعارات بالطالب نفسه لو القواعد سمحت، وإلا بالـuid زي قبل
-  // كده — دخول من جهاز تاني ما يخفيش الإشعارات القديمة
-  let docs = [];
-  try {
-    const snap = await getDocs(query(collection(db, "notifications"),
-      where("studentId", "==", session.studentId), where("target", "==", "student")));
-    docs = snap.docs;
-  } catch {
-    const snap = await getDocs(query(collection(db, "notifications"),
-      where("uid", "==", currentUid()), where("target", "==", "student")));
-    docs = snap.docs;
-  }
-  const items = docs.map(d => ({ id: d.id, ...d.data() }))
-    .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0))
-    .slice(0, 30);
+  // v58: الإشعارات مربوطة بالطالب نفسه (studentId) مش بالجهاز.
+  // الاستعلام القديم بشرطين (studentId + target) كان ممكن يفشل
+  // (فهرس مركب مش موجود) فيرجع لاستعلام uid الجهاز بس — فإشعار
+  // اتنشر قبل أول دخول (uid فاضي) أو من جهاز قديم يختفي بصمت.
+  // دلوقتي: استعلام studentId لوحده (من غير فهرس مركب) + استعلام
+  // uid الحالي كتكملة لأي إشعارات قديمة، والفلترة/الدمج محليًا.
+  // قواعد v16 بتسمح بالقراءة للطالب المربوط (isBoundStudent).
+  const queries = [
+    getDocs(query(collection(db, "notifications"),
+      where("studentId", "==", session.studentId))),
+    getDocs(query(collection(db, "notifications"),
+      where("uid", "==", currentUid())))
+  ];
+  const results = await Promise.allSettled(queries);
+  const docs = results.flatMap(r => r.status === "fulfilled" ? r.value.docs : []);
+  const items = selectStudentNotifications(
+    docs.map(d => ({ id: d.id, ...d.data() })), session.studentId, currentUid());
   $("studentNotifications").innerHTML = items.map(n => `
     <div class="list-item">
       <div class="item-main">
@@ -5237,20 +5277,32 @@ async function showResult(attemptId) {
   const snap = await getDoc(doc(db, "attempts", attemptId));
   if (!snap.exists()) return;
   const attempt = snap.data();
-  const [examSnap, questions] = await Promise.all([
-    getDoc(doc(db, "exams", attempt.examId)),
-    getQuestions(attempt.examId)
-  ]);
+  let examSnap, questions;
+  try {
+    [examSnap, questions] = await Promise.all([
+      getDoc(doc(db, "exams", attempt.examId)),
+      getQuestions(attempt.examId)
+    ]);
+  } catch {
+    // v59: امتحان قديم اتقفل وقواعد v17 لسه ما اتنشرتش — رسالة واضحة
+    // بدل ما الزرار يبقى ميت من غير أي رد فعل.
+    alert("مش قادر أفتح نتيجة الامتحان ده دلوقتي — حدّث الصفحة وحاول تاني، ولو فضلت كده بلّغ المستر.");
+    return;
+  }
   const exam = examSnap.exists() ? examSnap.data() : { title: "الامتحان" };
   const totalMarks = questions.reduce((s, q) => s + q.marks, 0);
   const letters = ["أ", "ب", "ج", "د"];
 
   $("resultTitle").textContent = "نتيجتك في «" + exam.title + "»";
-  const isFinal = attempt.status === "graded";
+  // v57: النهائية مش بالحالة بس — لو فيه أي سؤال مقالي من غير درجة
+  // (محاولة اتقفلت graded غلط أو أسئلة اتعدلت بعد التسليم) النتيجة
+  // مش نهائية ومفيش درجات تظهر لحد ما المستر يصحح المقالي كله.
+  const pendingEssayCount = questions.filter(q => q.type === "essay" && attempt.essayGrades?.[q.id] === undefined).length;
+  const isFinal = attempt.status === "graded" && pendingEssayCount === 0;
 
   // الإجابات التفصيلية بتظهر تلقائيًا أول ما النتيجة تبقى نهائية (المحاولة اتصححت كلها) — من غير تفعيل من المدرس
   // v45: فيديو وصور الحل بنفس البوابة — بعد النتيجة النهائية بس
-  const showDetailed = shouldShowSolutionMedia(attempt.status);
+  const showDetailed = isFinal && shouldShowSolutionMedia(attempt.status);
   const studentLine = `👤 ${esc(session?.name || attempt.studentName || "")}${session?.code ? " — كود: " + esc(session.code) : ""}`;
   let reviewHtml = "";
   if (showDetailed) {
@@ -5324,7 +5376,11 @@ async function showResult(attemptId) {
     pct >= 60 ? "مقبول ، اجتهد و ذاكر بإهتمام و ركز عن كدة" :
     pct >= 50 ? "سيء 👎 جرب تذاكر ، جرب كدة تفتح كتاب وتذاكر" :
     "سيء جدا ، كار التعليم ده مش كارك";
-  $("resultBody").innerHTML = `
+  // v57: طول ما المقالي مستني تصحيح مفيش أي درجة تظهر — رسالة انتظار بس
+  $("resultBody").innerHTML = pendingEssayCount > 0 ? `
+    <div class="score-big">⏳</div>
+    <p class="score-comment">نتيجتك مستنية تصحيح المقالي</p>
+    <p class="hint">درجتك النهائية هتظهر هنا بعد ما المستر يصحح الأسئلة المقالية (${pendingEssayCount} سؤال مستني التصحيح).</p>` : `
     <div class="score-big">${scoreKnown ? `${scoreVal} / ${totalMarks}` : "—"}</div>
     <div class="score-pct">${scoreKnown ? pctTxt + "%" : "—"}</div>
     ${comment ? `<p class="score-comment">${comment}</p>` : ""}
