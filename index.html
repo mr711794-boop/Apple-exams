@@ -2,11 +2,12 @@
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="UTF-8">
+<meta name="theme-color" content="#faf6ef">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>امتحانات التفاحة — المستر محمد رمضان</title>
 <meta name="description" content="منصة امتحانات المستر محمد رمضان (مستر فيزيا) لطلبة السنتر والمنصة">
 <link rel="icon" href="logo.jpg?v=3">
-<link rel="stylesheet" href="style.css?v=53">
+<link rel="stylesheet" href="style.css?v=54">
 </head>
 <body>
 
@@ -43,7 +44,7 @@
   <section id="loginScreen" class="screen hidden">
     <div class="login-hero">
       <div class="hero-video-wrap">
-        <video id="heroVideo" class="hero-logo hero-video" src="intro-video.mp4?v=47" poster="logo.jpg?v=3" autoplay muted playsinline loop preload="auto" aria-label="شعار MR التفاحة"></video>
+        <video id="heroVideo" class="hero-logo hero-video" src="intro-video.mp4?v=48" poster="logo.jpg?v=3" autoplay muted playsinline loop preload="metadata" aria-label="شعار MR التفاحة"></video>
       </div>
       <script>
       (function () {
@@ -87,7 +88,7 @@
         </label>
         <label class="field">
           <span>🍎 كود الطالب</span>
-          <input id="studentCode" type="text" autocomplete="off" placeholder="مثال: TEST01">
+          <input id="studentCode" type="text" autocomplete="off" placeholder="مثال: XY7K2P9Q">
         </label>
         <button id="studentLoginBtn" class="btn btn-green btn-block" type="button">دخول الطالب</button>
         <p id="studentLoginError" class="error-text hidden"></p>
@@ -133,7 +134,7 @@
         <h3>إضافة طالب</h3>
         <div class="grid-2">
           <label class="field"><span>🍎 اسم الطالب</span><input id="newStudentName" type="text" placeholder="اسم الطالب"></label>
-          <label class="field"><span>🍎 كود الدخول</span><input id="newStudentCode" type="text" placeholder="مثال: STD001"></label>
+          <label class="field"><span>🍎 كود الدخول</span><input id="newStudentCode" type="text" placeholder="مثال: XY7K2P9Q"></label>
           <label class="field"><span>🍎 الصف</span><select id="newStudentClass"></select></label>
           <label class="field"><span>🍎 رقم ولي الأمر (اختياري)</span><input id="newStudentParentPhone" type="tel" placeholder="01xxxxxxxxx"></label>
         </div>
@@ -415,6 +416,7 @@
         <div id="eqResult"></div>
       </div>
     </div>
+    <button id="examExitBtn" class="btn btn-ghost btn-block hidden" type="button">الخروج لصفحتي من غير تسليم</button>
     <button id="submitExamBtn" class="btn btn-green btn-block btn-big" type="button">تسليم الامتحان</button>
   </section>
 
@@ -440,7 +442,7 @@
 </main>
 
 <footer class="footer">
-  <p>امتحانات التفاحة — المستر محمد رمضان (مستر فيزيا) — <span class="version-stamp">v53</span></p>
+  <p>امتحانات التفاحة — المستر محمد رمضان (مستر فيزيا) — <span class="version-stamp">v54</span></p>
 </footer>
 
 <!-- تكبير صورة السؤال: نافذة داخل نفس الصفحة (من غير تنقّل ولا نافذة جديدة) -->
@@ -450,6 +452,6 @@
   <p class="img-zoom-hint">دوس في أي مكان للإغلاق 🍎</p>
 </div>
 
-<script type="module" src="app.js?v=53"></script>
+<script type="module" src="app.js?v=54"></script>
 </body>
 </html>

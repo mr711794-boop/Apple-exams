@@ -494,3 +494,42 @@ body.exam-blur #examQuestions{filter:blur(14px);opacity:.04}
 /* v46: تقرير الطالب + سهم اتجاه المستوى */
 .report-total{margin:4px 0 2px;font-size:15px}
 .trend-caption{text-align:center;margin:2px 0 0}
+
+/* v54 — ألوان المستر: خلفية حمراء كاملة، والأزرار والتنقلات أخضر وأصفر.
+   البطاقات بتفضل فاتحة عشان الأسئلة والاختيارات تفضل مقروءة بوضوح. */
+:root {
+  --bg: #b71c1c;
+  --btn-green: #1e8a3c;
+  --btn-green-dark: #14632a;
+  --btn-yellow: #ffd21f;
+  --btn-yellow-dark: #f2b705;
+}
+html, body { background: linear-gradient(180deg, #c62828, #a31515); }
+body::before { opacity: .10; }
+.footer { color: #ffe9a8; }
+.version-stamp { color: var(--btn-yellow); }
+.login-hero h1 { color: #fff; }
+.login-hero p { color: #ffe9a8; }
+.hero-logo { border-color: var(--btn-yellow); }
+
+/* التنقلات: الشريط العلوي أخضر بحد أصفر، والتبويبات أصفر/أخضر */
+.topbar {
+  background: linear-gradient(90deg, var(--btn-green-dark), var(--btn-green));
+  border-bottom: 3px solid var(--btn-yellow);
+}
+.brand-text span { color: #fff3b0; }
+.who-label { color: var(--btn-yellow); }
+.topbar .btn-ghost { border-color: var(--btn-yellow); color: var(--btn-yellow); background: transparent; }
+.topbar .btn-ghost:hover { background: rgba(255,210,31,0.18); }
+.tab { background: var(--btn-yellow); border-color: var(--btn-yellow-dark); color: #4a3500; font-weight: 700; }
+.tab.active { background: linear-gradient(135deg, var(--btn-green-dark), var(--btn-green)); color: #fff; border-color: transparent; }
+.badge { background: #a31515; color: #fff; }
+
+/* الأزرار: الأساسي أخضر، والعادي أصفر بنص غامق، والخطر أحمر غامق بحد أصفر */
+.btn { background: var(--btn-yellow); color: #4a3500; font-weight: 700; }
+.btn-primary { background: linear-gradient(135deg, var(--btn-green-dark), var(--btn-green)); color: #fff; }
+.btn-green { background: linear-gradient(135deg, var(--btn-green-dark), var(--btn-green)); color: #fff; }
+.btn-ghost { background: transparent; border: 2px solid var(--btn-yellow-dark); color: #7a5b00; }
+.btn-danger { background: #7a140c; color: #fff; border: 2px solid var(--btn-yellow); }
+.calc-toggle { background: var(--btn-green); border: 2px solid var(--btn-yellow); }
+.calc-mode button.on { background: var(--btn-yellow); color: #4a3500; font-weight: 700; }

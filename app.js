@@ -5,7 +5,7 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
 import {
   getFirestore, collection, doc, getDoc, getDocs, addDoc, setDoc,
-  updateDoc, deleteDoc, deleteField, query, where, serverTimestamp, Timestamp,
+  updateDoc, deleteDoc, deleteField, query, where, limit, orderBy, serverTimestamp, Timestamp,
   writeBatch
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import {
@@ -42,7 +42,13 @@ export function isFirebaseConfigured() {
 // ---------- (ب) جلسات الامتحان على السيرفر — من exam-session.js ----------
 export const MAX_HIDDEN_TOTAL_MS = 180000;
 // الحد الأقصى لعدد مرات فتح الكاميرا/المعرض لتصوير إجابة مقالي في المحاولة الواحدة.
+// v54: حد المستر 30 لقطة (v51) + منطق v48: الحد لكل سؤال مقالي لوحده
+// وبيتحسب باللقطات الناجحة بس — الإلغاء والفشل ما بياكلوش منه.
 export const MAX_CAMERA_PICKS = 30;
+export const MAX_PICKS_PER_QUESTION = 30;
+// هدف ضغط صورة المقالي تحت سقف التسليم 850 ألف — سلّم الضغط بينزل
+// بالجودة/العرض (بداية من 800 بكسل بتاعة المستر v52) لحد ما تدخل الهدف.
+export const ESSAY_IMAGE_TARGET_MAX = 280000;
 // فترة السماح لكل مرة خروج (من v36 — زي ما هي).
 export const HIDE_GRACE_MS = 60000;
 
@@ -110,9 +116,27 @@ export function accumulateHidden(hiddenTotalMs, hiddenSinceMs, nowMs) {
   return { totalMs, shouldSubmit: totalMs > MAX_HIDDEN_TOTAL_MS };
 }
 
-// هل لسه مسموح يفتح الكاميرا/المعرض؟ (حد أقصى 5 مرات في المحاولة)
+// هل لسه مسموح يفتح الكاميرا/المعرض؟ (الحد القديم الإجمالي — للتوافق بس)
 export function canPickCamera(pickingCount) {
   return (pickingCount || 0) < MAX_CAMERA_PICKS;
+}
+// v48: حد اللقطات الناجحة لكل سؤال مقالي لوحده — امتحان فيه 6 مقالي
+// كل سؤال له لقطاته، والإلغاء/إعادة التصوير الفاشلة ما بتتحسبش.
+export function canPickForQuestion(successfulPicksForQuestion) {
+  return (successfulPicksForQuestion || 0) < MAX_PICKS_PER_QUESTION;
+}
+// عدّادات اللقطات لكل سؤال من جلسة محفوظة: الشكل الجديد خريطة
+// {questionId: عدد}، والجلسات القديمة فيها pickingCount رقم إجمالي —
+// الرقم القديم ما بيتحولش لخريطة (ما نعرفش توزيعه) فبنبدأ من صفر لكل
+// سؤال بدل ما نحبس الطالب بحد قديم اتحسب بالإلغاءات.
+export function normalizePickCounts(sess) {
+  const raw = sess?.pickCounts;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [qid, n] of Object.entries(raw)) {
+    if (typeof n === "number" && n > 0) out[qid] = Math.floor(n);
+  }
+  return out;
 }
 
 // الوقت المتبقي للمؤقت — مش أقل من صفر (عشان العرض والتسليم عند انتهاء الوقت).
@@ -137,17 +161,27 @@ export function progressPayloadBytes(payload) {
 // - لو النصوص لوحدها عدّت السقف (نادر جدًا) بتتحفظ برضه — الإجابات
 //   أهم من السقف، والتسليم نفسه هو اللي هيرفض الصور الزيادة.
 export function buildProgressPayload(answers, answerImages, maxBytes = SESSION_PROGRESS_MAX_BYTES) {
+  const { answers: a, answerImages: imgs } = buildProgressPayloadDetailed(answers, answerImages, maxBytes);
+  return { answers: a, answerImages: imgs };
+}
+// v48: نفس البناء بس بيرجع كمان معرّفات الأسئلة اللي صورها اتخطت عشان
+// عدّت السقف — عشان الطالب يتنبّه إن الصورة دي مش محفوظة على السيرفر
+// بدل ما يكتشف ضياعها بعد تحديث الصفحة.
+export function buildProgressPayloadDetailed(answers, answerImages, maxBytes = SESSION_PROGRESS_MAX_BYTES) {
   const safeAnswers = answers || {};
   const keptImages = {};
+  const droppedImageQids = [];
   for (const [qid, img] of Object.entries(answerImages || {})) {
     const trial = { ...keptImages, [qid]: img };
     if (progressPayloadBytes({ answers: safeAnswers, answerImages: trial }) <= maxBytes) {
       keptImages[qid] = img;
+    } else {
+      droppedImageQids.push(qid);
     }
     // لو الصورة دي عدّت السقف: بتتخطى (مش بتتكسر الحمولة كلها)،
     // والصور اللي بعدها لسه ممكن تدخل لو صغيرة.
   }
-  return { answers: safeAnswers, answerImages: keptImages };
+  return { answers: safeAnswers, answerImages: keptImages, droppedImageQids };
 }
 
 // قرار الدخول التلقائي للامتحان من الجلسة + المحاولة المفهرسة (لو فيه):
@@ -274,6 +308,8 @@ export function normalizeArabicName(name) {
   return String(name ?? "")
     .replace(/[\u064B-\u0652\u0670\u0640]/g, "") // تشكيل + ألف خنجرية + تطويل
     .replace(/[أإآٱ]/g, "ا")
+    .replace(/ؤ/g, "و")
+    .replace(/ئ/g, "ي")
     .replace(/ة/g, "ه")
     .replace(/ى/g, "ي")
     .replace(/\s+/g, "")
@@ -442,11 +478,13 @@ export function groupStudentsByClass(students, classes) {
 // محاولة reset أو superseded لوحدها مش بتتحسب — الطالب يفضل «ممتحنش».
 // المؤهلين: طلبة صف الامتحان بس؛ ولو الامتحان محدد لطلبة معينين
 // (allowedStudentIds مش فاضية) فالمؤهلين هما اللي في القايمة دي بس.
-export function computeNotTaken(exam, students, attempts) {
+export function computeNotTaken(exam, students, attempts, startedIds) {
   const allowed = Array.isArray(exam?.allowedStudentIds) && exam.allowedStudentIds.length
     ? new Set(exam.allowedStudentIds) : null;
+  // v48: لو فيه قايمة مقيدة فهي المرجع لوحدها — طالب فيها واتنقل لصف
+  // تاني ما يختفيش من الحساب (لا امتحن ولا ممتحنش).
   const eligible = (students || []).filter(s => {
-    if (allowed && !allowed.has(s.id)) return false;
+    if (allowed) return allowed.has(s.id);
     if (exam?.classId && s.classId !== exam.classId) return false;
     return true;
   });
@@ -455,7 +493,33 @@ export function computeNotTaken(exam, students, attempts) {
     if (a?.studentId && (a.status === "submitted" || a.status === "graded")) taken.add(a.studentId);
   });
   const missing = eligible.filter(s => !taken.has(s.id));
-  return { missing, takenCount: eligible.length - missing.length, totalCount: eligible.length };
+  // v48: اللي بدأوا ولسه ما سلّموش (جلسة نشطة) بيتميزوا عن اللي ما فتحوش أصلًا
+  const startedSet = startedIds instanceof Set ? startedIds : new Set(startedIds || []);
+  const started = missing.filter(s => startedSet.has(s.id));
+  return { missing, started, takenCount: eligible.length - missing.length, totalCount: eligible.length };
+}
+
+// v48: «اتصحح نهائيًا» = الحالة graded بس — finalScore بيتكتب من لحظة
+// التسليم وتصحيح المقالي الجزئي، فاعتباره علامة نهائية كان بيخلي
+// الدرجة الجزئية تتحسب نهائية في التقارير و«مستني التصحيح» تختفي.
+export function isAttemptGraded(a) {
+  return !!a && a.status === "graded" && typeof a.finalScore === "number";
+}
+
+// v48: إلغاء تكرار المحاولات في التقارير — محاولة واحدة لكل طالب+امتحان
+// (الأحدث تسليمًا). محاولة مكررة أو تعليم superseded فشل كان بيحسب
+// الامتحان مرتين في النسبة وعدد الامتحانات.
+export function dedupeAttemptsForReport(attempts) {
+  const byKey = new Map();
+  for (const a of attempts || []) {
+    if (!a || a.studentId == null || a.examId == null) continue;
+    if (a.status !== "submitted" && a.status !== "graded") continue;
+    const key = `${a.studentId}|${a.examId}`;
+    const t = timestampToMs(a.submittedAt);
+    const cur = byKey.get(key);
+    if (!cur || t >= cur._t) byKey.set(key, { a, _t: t });
+  }
+  return [...byKey.values()].map(x => x.a);
 }
 
 // ---------- 8. نص النسخ لقايمة «اللي ممتحنتش» ----------
@@ -507,30 +571,34 @@ export function computeWeeklyReport(students, attempts, examTotals, classes, now
     student: s, takenCount: 0, pendingCount: 0, exams: [],
     gradedScore: 0, gradedTotal: 0, totalPct: null
   }));
-  (attempts || []).forEach(a => {
-    if (!a || a.studentId == null) return;
-    if (a.status !== "submitted" && a.status !== "graded") return;
+  // v48: محاولة واحدة لكل طالب+امتحان (الأحدث) — من غير حساب مكرر
+  dedupeAttemptsForReport(attempts).forEach(a => {
     const t = tsMs(a.submittedAt);
     if (t == null || t < startMs || t > endMs) return;
     const row = byStudent.get(a.studentId);
     if (!row) return;
-    const info = examTotals?.get?.(a.examId) || { title: "امتحان", total: 0 };
-    const graded = typeof a.finalScore === "number";
-    const total = info.total || 0;
+    const info = examTotals?.get?.(a.examId);
+    // v48: امتحان اتحذف — درجته ما تدخلش النسبة من غير مقام يضخّمها
+    const deleted = !info;
+    const graded = !deleted && isAttemptGraded(a);
+    const total = info?.total || 0;
     row.takenCount += 1;
     if (graded) {
       row.gradedScore += a.finalScore;
       row.gradedTotal += total;
-    } else row.pendingCount += 1;
+    } else if (!deleted) row.pendingCount += 1;
     row.exams.push({
-      examId: a.examId, title: info.title || "امتحان",
+      examId: a.examId, title: deleted ? "امتحان محذوف" : (info.title || "امتحان"),
       score: graded ? a.finalScore : null, total,
       pct: graded && total > 0 ? Math.round((a.finalScore / total) * 100) : null,
-      graded
+      graded, deleted, submittedMs: t
     });
   });
   const rows = [...byStudent.values()].map(r => ({
     ...r,
+    // v48: ترتيب زمني (الأقدم الأول) — سهم اتجاه المستوى عند المدرس
+    // كان بيتبني على ترتيب وصول المحاولات وممكن يعكس الاتجاه
+    exams: [...r.exams].sort((x, y) => x.submittedMs - y.submittedMs),
     totalPct: r.gradedTotal > 0 ? Math.round((r.gradedScore / r.gradedTotal) * 100) : null
   }));
   const grouped = groupStudentsByClass(rows.map(r => r.student), classes || []);
@@ -551,9 +619,11 @@ export function buildWeeklyCopyText(groups, rangeLabel) {
       const pend = r.pendingCount ? ` — مستني التصحيح: ${r.pendingCount}` : "";
       lines.push(`${r.student.name || "—"} — امتحانات: ${r.takenCount} — النسبة الكلية: ${pct}${pend}`);
       r.exams.forEach(e => {
-        lines.push(e.graded
-          ? `  - ${e.title}: ${e.score}/${e.total} (${e.pct ?? "—"}%)`
-          : `  - ${e.title}: مستني التصحيح`);
+        lines.push(e.deleted
+          ? `  - ${e.title} (مش محسوب في النسبة)`
+          : e.graded
+            ? `  - ${e.title}: ${e.score}/${e.total} (${e.pct ?? "—"}%)`
+            : `  - ${e.title}: مستني التصحيح`);
       });
     });
   });
@@ -618,21 +688,21 @@ export function computeStudentReport(attempts, examTotals, nowMs, studentId) {
   };
   const exams = [];
   let pendingCount = 0, gradedScore = 0, gradedTotal = 0;
-  (attempts || []).forEach(a => {
-    if (!a || a.studentId !== studentId) return;
-    if (a.status !== "submitted" && a.status !== "graded") return;
+  // v48: محاولة واحدة لكل امتحان (الأحدث) + «نهائي» = status graded بس
+  dedupeAttemptsForReport((attempts || []).filter(a => a && a.studentId === studentId)).forEach(a => {
     const t = tsMs(a.submittedAt);
     if (t == null || t < startMs || t > endMs) return;
-    const info = examTotals?.get?.(a.examId) || { title: "امتحان", total: 0 };
-    const graded = typeof a.finalScore === "number";
-    const total = info.total || 0;
+    const info = examTotals?.get?.(a.examId);
+    const deleted = !info;
+    const graded = !deleted && isAttemptGraded(a);
+    const total = info?.total || 0;
     if (graded) { gradedScore += a.finalScore; gradedTotal += total; }
-    else pendingCount += 1;
+    else if (!deleted) pendingCount += 1;
     exams.push({
-      examId: a.examId, title: info.title || "امتحان",
+      examId: a.examId, title: deleted ? "امتحان محذوف" : (info.title || "امتحان"),
       score: graded ? a.finalScore : null, total,
       pct: graded && total > 0 ? Math.round((a.finalScore / total) * 100) : null,
-      graded, submittedMs: t
+      graded, deleted, submittedMs: t
     });
   });
   exams.sort((a, b) => a.submittedMs - b.submittedMs);
@@ -746,7 +816,12 @@ export function decideHiddenEvent({ pickingImage, pickingSince, hideTimerActive 
 export function decideVisibleEvent({ pickingImage, pickingEndedWhileHidden, hideTimerActive }) {
   return {
     clearShield: !!(pickingImage && pickingEndedWhileHidden),
-    cancelTimer: !!hideTimerActive
+    cancelTimer: !!hideTimerActive,
+    // v48: الصفحة رجعت ظاهرة والتدفق لسه ما خلصش (المتصفح ما بعتش
+    // cancel عند الإلغاء) — جدوِل فحص بعد مهلة قصيرة: لو لسه الدرع
+    // مرفوع ومفيش صورة بتتعالج، اقفله بدل ما يفضل مرفوع 10 دقائق
+    // والخروج الحقيقي يعدي محمي.
+    scheduleShieldCheck: !!(pickingImage && !pickingEndedWhileHidden)
   };
 }
 // حارس انتهاء الدرع: اللقطة عدّت الحد الأقصى والصفحة لسه مخفية →
@@ -788,6 +863,80 @@ export function validSolutionImage(v) {
 }
 export function validSolutionImages(arr) {
   return (Array.isArray(arr) ? arr : []).filter(v => typeof v === "string" && v.startsWith("data:image/"));
+}
+
+// ---------- v48: أدوات نقية لإصلاحات وظيفية ----------
+// تحقق صيغة كود يدوي: حروف/أرقام وشرطة/أندرسكور بس، من غير مسافات
+// داخلية ولا رموز تكسر مستند loginIndex أو يستحيل كتابتها.
+export function validateStudentCode(code) {
+  const c = String(code ?? "").trim();
+  if (c.length < 3 || c.length > 20) return { ok: false, code: c, reason: "الكود لازم يكون من 3 لـ 20 حرف/رقم." };
+  if (!/^[A-Za-z0-9_-]+$/.test(c)) return { ok: false, code: c, reason: "الكود لازم يكون حروف وأرقام بس (من غير مسافات أو رموز)." };
+  return { ok: true, code: c };
+}
+// فصل سطر الاستيراد الجماعي: الفاصلة/التاب فاصل دايمًا، لكن « - »
+// فاصل بس لو اللي بعدها رقم تليفون فعلًا — اسم فيه شرطة ما يتقطعش.
+export function splitBulkLine(line) {
+  const raw = String(line ?? "");
+  let parts = raw.split(/[,،;؛\t]/);
+  if (parts.length === 1) {
+    const m = raw.match(/^(.*?)\s+-\s+([+\d][\d\s-]*)$/);
+    if (m) parts = [m[1], m[2]];
+  }
+  const name = (parts[0] || "").trim().replace(/\s+/g, " ");
+  const parentPhone = (parts.slice(1).join(" ") || "").replace(/[^\d+]/g, "").trim();
+  return { name, parentPhone };
+}
+// ترتيب السؤال الجديد: بعد أكبر order موجود (مش عدد الأسئلة — حذف
+// سؤال من النص كان بيخلي order يتكرر والترتيب يتلخبط).
+export function nextQuestionOrder(questions) {
+  return (questions || []).reduce((mx, q) => Math.max(mx, (q.order || 0) + 1), 0);
+}
+// مستند السؤال: صورة السؤال + صورة الحل في نفس المستند — مجموعهم
+// لازم يفضل تحت حد Firestore بأمان وإلا الحفظ بيفشل.
+export const QUESTION_DOC_IMAGES_MAX = 950000;
+export function questionDocSizeOk(imageLen, solutionLen) {
+  return (imageLen || 0) + (solutionLen || 0) <= QUESTION_DOC_IMAGES_MAX;
+}
+// عدد الأسئلة الفاضية قبل التسليم اليدوي (اختياري من غير اختيار،
+// مقالي من غير نص ولا صورة) — للتنبيه قبل التسليم.
+export function unansweredCount(questions, answers, answerImages) {
+  let n = 0;
+  for (const q of questions || []) {
+    if (q.type === "mcq") { if (answers?.[q.id] === undefined) n++; }
+    else {
+      const txt = answers?.[q.id];
+      const hasText = typeof txt === "string" && txt.trim() !== "";
+      if (!hasText && !answerImages?.[q.id]) n++;
+    }
+  }
+  return n;
+}
+// أسئلة اختياري من غير مفتاح إجابة (فحص قبل النشر — سؤال من غير
+// مفتاح كان بيعدي للنشر وتصحيح كل الطلبة يفشل بعده).
+export function missingMcqKeys(questions, keyMap) {
+  return (questions || []).filter(q => q.type === "mcq" &&
+    (keyMap?.[q.id] === undefined || keyMap?.[q.id] === null) &&
+    (q.correctIndex === undefined || q.correctIndex === null));
+}
+// سلّم ضغط صورة المقالي: جودة/عرض بينزلوا لحد ما الصورة تدخل الهدف
+// (ESSAY_IMAGE_TARGET_MAX) — أول خطوة أعلى جودة من قبل (1400/0.8)
+// عشان خط الطالب يفضل مقروء عند التصحيح.
+export const ESSAY_IMAGE_LADDER = [
+  [800, 0.7], [800, 0.62], [800, 0.55], [700, 0.52], [600, 0.48]
+];
+// نص تأكيد «إعادة المحاولة» — بالاسم والامتحان والدرجة الحالية
+// وتحذير صريح، بدل التأكيد العام اللي مسح درجة أسماء حتوش.
+export function resetConfirmText({ studentName, examTitle, status, finalScore, totalMarks, attemptsCount }) {
+  const lines = [
+    `إعادة محاولة «${studentName || "الطالب"}» في امتحان «${examTitle || "الامتحان"}»؟`,
+    status === "graded" && typeof finalScore === "number"
+      ? `⚠️ الطالب ده درجته نهائية خلاص: ${finalScore}${totalMarks ? ` من ${totalMarks}` : ""} — الإعادة هتلغي الدرجة دي من النتائج والتقارير.`
+      : "هيتلغي تصحيح المقالي المستني للطالب ده في الامتحان ده.",
+    attemptsCount > 1 ? `هيتعمل إعادة لـ ${attemptsCount} محاولات للطالب في الامتحان ده.` : "",
+    "الطالب هيقدر يدخل الامتحان من جديد بوقت كامل. متأكد؟"
+  ];
+  return lines.filter(Boolean).join("\n");
 }
 // ============================================================
 // نهاية الكود المضمّن
@@ -952,24 +1101,43 @@ function summarizePresence(docs, nowMs) {
   return { onlineCount: fresh.length, examCount: inExam.length, inExam };
 }
 
-async function renderPresence() {
+// v48: سجل الطلبة والصفوف بيتحفظوا في كاش 5 دقائق — كارت الحضور كان
+// بيقراهم كلهم كل 30 ثانية (~10 آلاف قراءة/ساعة وصفحة المدرس مفتوحة).
+let presenceOfficialCache = null; // { at, classes, officialById }
+async function renderPresence(force = false) {
   const listEl = $("presenceList");
   if (!listEl || session?.role !== "teacher") return;
+  // v48: التبويب المخفي ما بيحدّثش الحضور — مفيش حد شايفه أصلًا
+  if (!force && document.visibilityState === "hidden") return;
   try {
     // v41 (W5): بنقرا سجل الطلبة الرسمي كمان — الاسم والصف اللي يتعرضوا
     // للمدرس بييجوا من السجل ده (قراءة مدرس)، مش من مستند الحضور اللي
     // الطالب نفسه بيكتبه (ممكن يتزوّر باسم زميله وحالة «بيمتحن»).
-    const [snap, classes, studentsSnap] = await Promise.all([
-      getDocs(collection(db, "presence")), getClasses(), getDocs(collection(db, "students"))
-    ]);
+    if (!presenceOfficialCache || Date.now() - presenceOfficialCache.at > 5 * 60 * 1000) {
+      const [classes, studentsSnap] = await Promise.all([
+        getClasses(), getDocs(collection(db, "students"))
+      ]);
+      presenceOfficialCache = {
+        at: Date.now(), classes,
+        officialById: new Map(studentsSnap.docs.map(d => [d.id, d.data()]))
+      };
+    }
+    const snap = await getDocs(collection(db, "presence"));
+    const { classes, officialById } = presenceOfficialCache;
     const className = (id) => classes.find(c => c.id === id)?.name || "";
-    const officialById = new Map(studentsSnap.docs.map(d => [d.id, d.data()]));
     const docs = snap.docs.map(d => {
       const data = d.data();
       const ts = data.updatedAt;
       return { ...data, updatedAtMs: ts?.toMillis ? ts.toMillis() : (ts ? new Date(ts).getTime() : null) };
     });
-    const s = summarizePresence(docs, Date.now());
+    // v48: طالب على جهازين بيتحسب مرة واحدة (الأحدث تحديثًا)
+    const byStudent = new Map();
+    for (const d of docs) {
+      const key = d.studentId || d.name || Math.random();
+      const cur = byStudent.get(key);
+      if (!cur || (d.updatedAtMs || 0) >= (cur.updatedAtMs || 0)) byStudent.set(key, d);
+    }
+    const s = summarizePresence([...byStudent.values()], Date.now());
     $("presenceOnlineCount").textContent = s.onlineCount;
     $("presenceExamCount").textContent = s.examCount;
     listEl.innerHTML = s.inExam.map(d => {
@@ -1149,11 +1317,22 @@ async function init() {
       // permissions. بنأكد الربط هنا قبل الدخول؛ لو فشل بنرجّعه لشاشة
       // الدخول يسجّل من جديد (fail-closed عند الدخول مش عند التسليم).
       if (!(await ensureUidLink(auth.currentUser.uid, session.studentId, session.classId))) {
-        session = null; saveSession();
-        updateTopbar();
-        showScreen("loginScreen");
-        showError("تعذّر تأكيد ربط حسابك — سجّل دخولك من جديد.");
-        return;
+        // v48: الـuid الحالي ممكن يكون مربوط لطالب تاني على نفس الجهاز —
+        // جرّب uid مجهول جديد قبل ما نرمي الجلسة.
+        let linked = false;
+        try {
+          await signOut(auth);
+          await signInAnonymously(auth);
+          linked = await ensureUidLink(auth.currentUser?.uid, session.studentId, session.classId);
+        } catch { /* تحت */ }
+        if (!linked) {
+          session = null; saveSession();
+          updateTopbar();
+          showScreen("loginScreen");
+          showError("تعذّر تأكيد ربط حسابك — سجّل دخولك من جديد.");
+          return;
+        }
+        session.uid = auth.currentUser.uid; saveSession();
       }
       updateTopbar();
       await enterStudent();
@@ -1177,7 +1356,7 @@ function bindEvents() {
   $("studentCode").addEventListener("keydown", e => { if (e.key === "Enter") studentLogin(); });
   $("studentName").addEventListener("keydown", e => { if (e.key === "Enter") studentLogin(); });
   $("logoutBtn").addEventListener("click", logout);
-  $("presenceRefreshBtn").addEventListener("click", renderPresence);
+  $("presenceRefreshBtn").addEventListener("click", () => { presenceOfficialCache = null; renderPresence(true); });
   $("studentPushBtn").addEventListener("click", () => enablePush(session.studentId, session.classId, $("studentPushBtn"), $("studentPushStatus")));
   $("teacherPushBtn").addEventListener("click", () => enablePush("teacher", null, $("teacherPushBtn"), $("teacherPushStatus")));
 
@@ -1231,6 +1410,16 @@ function bindEvents() {
 
   // الامتحان عند الطالب
   $("submitExamBtn").addEventListener("click", () => submitExam(false));
+  // v48: مخرج من شاشة الامتحان لما المستر يقفله وهو جوّه
+  $("examExitBtn")?.addEventListener("click", async () => {
+    if (!confirm("هتخرج من شاشة الامتحان من غير تسليم — إجاباتك محفوظة وتقدر ترجع لو المستر نشره تاني. متأكد؟")) return;
+    backupAnswersLocal();
+    await saveExamProgress();
+    stopExamRun();
+    hide($("examExitBtn"));
+    await renderStudentExams();
+    showView("studentHomeView");
+  });
   // v41: تحذير قبل الخروج من صفحة الامتحان (تحديث/قفل التبويب/رجوع) —
   // الخروج نفسه ما بيرجعش وقت جديد أصلًا (الجلسة على السيرفر بتكمل على
   // نفس الموعد النهائي)، بس التحذير بيمنع الخروج بالغلط.
@@ -1363,9 +1552,19 @@ async function studentLogin() {
     // قبل الدخول (مش best-effort زي v41: فشل الربط كان بيتبلع بصمت،
     // والطالب بيدخل الامتحان عادي، وبعدين التسليم بيفشل بـ Missing or
     // insufficient permissions من غير أي تحذير مسبق).
+    // v48: لو الـuid المجهول الحالي مربوط لطالب تاني (جهاز مشترك —
+    // تابلت السنتر/تليفون إخوات) الدخول كان بيفشل للأبد من غير مخرج.
+    // الحل: خروج + uid مجهول جديد ومحاولة ربط تانية.
     if (!(await ensureUidLink(auth.currentUser.uid, d.studentId, d.classId))) {
-      err.textContent = "تعذّر تأكيد ربط حسابك — حاول تسجيل الدخول تاني.";
-      show(err); return;
+      try {
+        await signOut(auth);
+        await signInAnonymously(auth);
+      } catch { /* المحاولة اللي جاية هتفشل برسالة واضحة */ }
+      if (!(await ensureUidLink(auth.currentUser?.uid, d.studentId, d.classId))) {
+        err.textContent = "تعذّر تأكيد ربط حسابك — حاول تسجيل الدخول تاني.";
+        show(err); return;
+      }
+      try { await updateDoc(doc(db, "loginIndex", code), { uid: auth.currentUser.uid }); } catch { /* تجاهل */ }
     }
     session = { role: "student", studentId: d.studentId, name: d.name, code, classId: d.classId, uid: auth.currentUser.uid };
     saveSession();
@@ -1484,9 +1683,21 @@ async function renderClasses() {
     </div>`).join("");
   list.querySelectorAll("[data-del-class]").forEach(btn =>
     btn.addEventListener("click", async () => {
-      if (!confirm("حذف الصف ده؟ الطلبة والامتحانات المرتبطة بيه هتفضل موجودة لكن من غير صف.")) return;
-      await deleteDoc(doc(db, "classes", btn.dataset.delClass));
-      await renderClasses();
+      // v48: حذف صف فيه طلبة/امتحانات كان بيسيبهم بـ classId معلّق
+      // والتقارير تجمعهم تحت «—» — امنع الحذف لحد ما يتنقلوا.
+      try {
+        const [stSnap, exSnap] = await Promise.all([
+          getDocs(query(collection(db, "students"), where("classId", "==", btn.dataset.delClass))),
+          getDocs(query(collection(db, "exams"), where("classId", "==", btn.dataset.delClass)))
+        ]);
+        if (!stSnap.empty || !exSnap.empty) {
+          alert(`الصف ده فيه ${stSnap.size} طالب و${exSnap.size} امتحان — انقلهم لصف تاني أو احذفهم الأول، وبعدين احذف الصف.`);
+          return;
+        }
+        if (!confirm("حذف الصف ده؟")) return;
+        await deleteDoc(doc(db, "classes", btn.dataset.delClass));
+        await renderClasses();
+      } catch (e) { alert("حصلت مشكلة أثناء حذف الصف: " + e.message); }
     }));
 
   // تعبئة القوائم المنسدلة
@@ -1506,48 +1717,66 @@ let editingStudentOldCode = "";
 async function addStudent() {
   const err = $("addStudentError"); hide(err);
   const name = $("newStudentName").value.trim();
-  const code = $("newStudentCode").value.trim();
   const classId = $("newStudentClass").value;
   const parentPhone = $("newStudentParentPhone").value.trim();
+  // v48: تحقق صيغة الكود اليدوي (مسافات/رموز كانت بتكسر فهرس الدخول)
+  const codeCheck = validateStudentCode($("newStudentCode").value);
+  const code = codeCheck.code;
   if (!name || !code || !classId) {
     err.textContent = "املأ اسم الطالب والكود والصف."; show(err); return;
   }
+  if (!codeCheck.ok) { err.textContent = codeCheck.reason; show(err); return; }
 
-  if (editingStudentId) {
-    // تعديل طالب موجود: الكود لو اتغير ننقل فهرس الدخول
-    if (code !== editingStudentOldCode) {
-      const dupIdx = await getDoc(doc(db, "loginIndex", code));
-      const dup = await getDocs(query(collection(db, "students"), where("code", "==", code)));
-      if (dupIdx.exists() || !dup.empty) { err.textContent = "الكود ده مستخدم لطالب تاني. اختار كود مختلف."; show(err); return; }
+  // v48: فحص التكرار بكل صيغ حالة الكود (St21 وST21 ما ينفعش يبقوا
+  // طالبين — بحث الدخول بيجرب الصيغ كلها)
+  const codeTaken = async (exceptStudentId) => {
+    for (const variant of codeVariants(code)) {
+      const dupIdx = await getDoc(doc(db, "loginIndex", variant));
+      if (dupIdx.exists() && dupIdx.data().studentId !== exceptStudentId) return true;
+      const dup = await getDocs(query(collection(db, "students"), where("code", "==", variant)));
+      if (dup.docs.some(d => d.id !== exceptStudentId)) return true;
     }
-    // v41 (W4): تحديث الطالب + نقل فهرس الدخول في batch واحدة — يا كلهم يا ولا واحد.
+    return false;
+  };
+
+  try {
+    if (editingStudentId) {
+      if (await codeTaken(editingStudentId)) {
+        err.textContent = "الكود ده مستخدم لطالب تاني. اختار كود مختلف."; show(err); return;
+      }
+      // v41 (W4): تحديث الطالب + نقل فهرس الدخول في batch واحدة — يا كلهم يا ولا واحد.
+      const batch = writeBatch(db);
+      batch.update(doc(db, "students", editingStudentId), { name, code, classId, parentPhone });
+      if (code !== editingStudentOldCode && editingStudentOldCode) {
+        batch.delete(doc(db, "loginIndex", editingStudentOldCode));
+      }
+      // v48: merge عشان حقل uid المحفوظ في الفهرس ما يتمسحش بالتعديل
+      // (إشعارات النشر كانت بتروح بـ uid فاضي لحد دخول الطالب الجاي)
+      batch.set(doc(db, "loginIndex", code),
+        { studentId: editingStudentId, name, classId }, { merge: true });
+      await batch.commit();
+      cancelEditStudent();
+      await renderStudents();
+      return;
+    }
+
+    if (await codeTaken(null)) {
+      err.textContent = "الكود ده مستخدم لطالب تاني. اختار كود مختلف."; show(err); return;
+    }
+    // v41 (W4): الطالب + فهرس دخوله في batch واحدة — فشل جزئي ما يسيبش
+    // طالب متسجل من غير فهرس (ما يعرفش يدخل) أو العكس.
+    const studentRef = doc(collection(db, "students"));
     const batch = writeBatch(db);
-    batch.update(doc(db, "students", editingStudentId), { name, code, classId, parentPhone });
-    if (code !== editingStudentOldCode && editingStudentOldCode) {
-      batch.delete(doc(db, "loginIndex", editingStudentOldCode));
-    }
-    batch.set(doc(db, "loginIndex", code), { studentId: editingStudentId, name, classId, createdAt: serverTimestamp() });
+    batch.set(studentRef, { name, code, classId, parentPhone, createdAt: serverTimestamp() });
+    // فهرس الدخول: بيانات خفيفة من غير رقم ولي الأمر (دي اللي الطالب بيتحقق منها)
+    batch.set(doc(db, "loginIndex", code), { studentId: studentRef.id, name, classId, createdAt: serverTimestamp() });
     await batch.commit();
-    cancelEditStudent();
+    $("newStudentName").value = ""; $("newStudentCode").value = ""; $("newStudentParentPhone").value = "";
     await renderStudents();
-    return;
+  } catch (e) {
+    // v48: فشل الحفظ كان صامت — الزر يبان مش شغال
+    err.textContent = "حصلت مشكلة أثناء الحفظ: " + e.message; show(err);
   }
-
-  // التأكد إن الكود مش مكرر
-  const dupIdx = await getDoc(doc(db, "loginIndex", code));
-  const dup = await getDocs(query(collection(db, "students"), where("code", "==", code)));
-  if (dupIdx.exists() || !dup.empty) { err.textContent = "الكود ده مستخدم لطالب تاني. اختار كود مختلف."; show(err); return; }
-
-  // v41 (W4): الطالب + فهرس دخوله في batch واحدة — فشل جزئي ما يسيبش
-  // طالب متسجل من غير فهرس (ما يعرفش يدخل) أو العكس.
-  const studentRef = doc(collection(db, "students"));
-  const batch = writeBatch(db);
-  batch.set(studentRef, { name, code, classId, parentPhone, createdAt: serverTimestamp() });
-  // فهرس الدخول: بيانات خفيفة من غير رقم ولي الأمر (دي اللي الطالب بيتحقق منها)
-  batch.set(doc(db, "loginIndex", code), { studentId: studentRef.id, name, classId, createdAt: serverTimestamp() });
-  await batch.commit();
-  $("newStudentName").value = ""; $("newStudentCode").value = ""; $("newStudentParentPhone").value = "";
-  await renderStudents();
 }
 
 function startEditStudent(s) {
@@ -1598,10 +1827,13 @@ async function bulkImportStudents() {
   const btn = $("bulkImportBtn");
   btn.disabled = true; btn.textContent = "جاري التسجيل…";
   try {
-    // أسماء موجودة أصلًا في نفس الصف (عشان منتخطاش نسخة تانية)
+    // v48: فحص التكرار في كل الصفوف مش الصف ده بس — طالب اتنقل لصف
+    // تاني واتستورد هنا كان بيتعمل له نسخة تانية بكود جديد وتاريخه
+    // يفضل على النسخة الأولى.
     // v41 (W4): المقارنة بالاسم المطبّع عربيًا — همزة/ة/ى/مسافات ما تفرّقش.
-    const existingSnap = await getDocs(query(collection(db, "students"), where("classId", "==", classId)));
-    const existingNames = new Set(existingSnap.docs.map(d => normalizeArabicName(d.data().name || "")));
+    const existingSnap = await getDocs(collection(db, "students"));
+    const existingByName = new Map(existingSnap.docs.map(d =>
+      [normalizeArabicName(d.data().name || ""), d.data().classId]));
 
     const className = ($("bulkImportClass").selectedOptions[0]?.textContent || "");
     const codePrefix = "XY";
@@ -1611,13 +1843,16 @@ async function bulkImportStudents() {
     const usedCodes = new Set();
 
     for (const line of lines) {
-      // فصل الاسم عن رقم ولي الأمر: فاصلة أو فاصلة عربية أو شرطة أو تاب
-      const parts = line.split(/[,،;؛\t]|\s+-\s+/);
-      const name = (parts[0] || "").trim().replace(/\s+/g, " ");
-      const parentPhone = (parts.slice(1).join(" ") || "").replace(/[^\d+]/g, "").trim();
+      // v48: « - » فاصل بس لو اللي بعدها رقم — اسم فيه شرطة ما يتقطعش
+      const { name, parentPhone } = splitBulkLine(line);
       if (!name) { skipped.push(`${line} — سطر من غير اسم`); continue; }
       const key = normalizeArabicName(name);
-      if (existingNames.has(key)) { skipped.push(`${name} — موجود أصلًا في الصف`); continue; }
+      if (existingByName.has(key)) {
+        skipped.push(existingByName.get(key) === classId
+          ? `${name} — موجود أصلًا في الصف`
+          : `${name} — موجود أصلًا في صف تاني (انقله بالتعديل بدل تسجيل نسخة تانية)`);
+        continue;
+      }
       if (seenInList.has(key)) { skipped.push(`${name} — مكرر في القائمة`); continue; }
       seenInList.add(key);
 
@@ -1633,7 +1868,7 @@ async function bulkImportStudents() {
       batch.set(doc(db, "loginIndex", code), { studentId: studentRef.id, name, classId, createdAt: serverTimestamp() });
       await batch.commit();
       registered.push({ name, code });
-      existingNames.add(key);
+      existingByName.set(key, classId);
       // عرض الأكواد تدريجيًا مع كل طالب بيتسجل (مش بس في الآخر)
       $("bulkImportResult").value = registered.map(r => `${r.name} — ${r.code}`).join("\n");
       show($("bulkImportResultWrap"));
@@ -1712,10 +1947,15 @@ function paintStudents() {
     }));
   $("studentsList").querySelectorAll("[data-del-student]").forEach(btn =>
     btn.addEventListener("click", async () => {
-      if (!confirm("حذف الطالب ده؟")) return;
-      await deleteDoc(doc(db, "students", btn.dataset.delStudent));
-      if (btn.dataset.delCode) await deleteDoc(doc(db, "loginIndex", btn.dataset.delCode));
-      await renderStudents();
+      const st = students.find(x => x.id === btn.dataset.delStudent);
+      if (!confirm(`حذف الطالب «${st?.name || ""}» نهائيًا؟ مش هيقدر يدخل الموقع تاني، ومحاولاته ودرجاته القديمة هتفضل في النتائج من غير اسم.`)) return;
+      try {
+        await deleteDoc(doc(db, "students", btn.dataset.delStudent));
+        if (btn.dataset.delCode) await deleteDoc(doc(db, "loginIndex", btn.dataset.delCode));
+        // v48: اشتراك إشعاراته بيتمسح معاه (كان بيضل يستقبل إشعارات صفه)
+        try { await deleteDoc(doc(db, "pushSubscriptions", btn.dataset.delStudent)); } catch { /* تجاهل */ }
+        await renderStudents();
+      } catch (e) { alert("حصلت مشكلة أثناء حذف الطالب: " + e.message); }
     }));
 }
 
@@ -1744,11 +1984,17 @@ async function syncLoginIndex() {
 async function syncAttemptIndex() {
   const msg = $("syncAttemptIndexMsg");
   try {
-    const snap = await getDocs(collection(db, "attempts"));
+    const [snap, indexSnap] = await Promise.all([
+      getDocs(collection(db, "attempts")),
+      getDocs(collection(db, "attemptIndex"))
+    ]);
+    const existingIndex = new Map(indexSnap.docs.map(d => [d.id, d.data()]));
     const latest = new Map(); // studentId_examId -> بيانات الفهرس (الأحدث تسليمًا)
     for (const d of snap.docs) {
       const a = d.data();
-      if (a.status === "reset" || !a.studentId || !a.examId) continue;
+      // v48: المحاولات المستبدَلة (superseded) برّه الاختيار — الفهرس
+      // كان ممكن يتشاور على محاولة مستبدَلة ويمنع الطالب من الدخول
+      if (a.status === "reset" || a.status === "superseded" || !a.studentId || !a.examId) continue;
       const key = attemptIndexId(a.studentId, a.examId);
       const ts = a.submittedAt?.seconds || 0;
       const cur = latest.get(key);
@@ -1759,13 +2005,19 @@ async function syncAttemptIndex() {
         });
       }
     }
-    let n = 0;
+    let n = 0, kept = 0;
     for (const [key, v] of latest) {
       const { _ts, ...data } = v;
+      // v48: فهرس سليم بيشاور على محاولة لسه صالحة ما يتكتبش فوقه
+      const cur = existingIndex.get(key);
+      if (cur?.attemptId && cur.attemptId !== data.attemptId) {
+        const curAttempt = snap.docs.find(d => d.id === cur.attemptId)?.data();
+        if (curAttempt && curAttempt.status !== "reset" && curAttempt.status !== "superseded") { kept++; continue; }
+      }
       await setDoc(doc(db, "attemptIndex", key), data);
       n++;
     }
-    msg.textContent = `اتزامن ${n} محاولة في فهرس المحاولات ✅`;
+    msg.textContent = `اتزامن ${n} محاولة في فهرس المحاولات ✅${kept ? ` (و${kept} فهرس سليم اتساب زي ما هو)` : ""}`;
     show(msg);
   } catch (e) {
     msg.textContent = "حصلت مشكلة: " + e.message;
@@ -1824,17 +2076,21 @@ async function createExam() {
   if (!title || !classId || !durationMin || durationMin < 1) {
     err.textContent = "املأ عنوان الامتحان والصف والمدة."; show(err); return;
   }
-  const ref = await addDoc(collection(db, "exams"), {
-    title, classId, durationMin,
-    startAt: startVal ? new Date(startVal) : null,
-    status: "draft",
-    solutionVideoUrl: "",
-    solutionImages: [], // v45: صور حل الامتحان (بتظهر بعد النتيجة النهائية بس)
-    createdAt: serverTimestamp()
-  });
-  $("examTitle").value = ""; $("examStartAt").value = "";
-  await renderExams();
-  openExamEditor(ref.id);
+  try {
+    const ref = await addDoc(collection(db, "exams"), {
+      title, classId, durationMin,
+      startAt: startVal ? new Date(startVal) : null,
+      status: "draft",
+      solutionVideoUrl: "",
+      solutionImages: [], // v45: صور حل الامتحان (بتظهر بعد النتيجة النهائية بس)
+      createdAt: serverTimestamp()
+    });
+    $("examTitle").value = ""; $("examStartAt").value = "";
+    await renderExams();
+    openExamEditor(ref.id);
+  } catch (e) {
+    err.textContent = "حصلت مشكلة أثناء إنشاء الامتحان: " + e.message; show(err);
+  }
 }
 
 async function getExams() {
@@ -1866,9 +2122,10 @@ async function renderExams() {
   $("examsList").querySelectorAll("[data-del-exam]").forEach(b =>
     b.addEventListener("click", async () => {
       const examId = b.dataset.delExam;
+      const examTitle = exams.find(x => x.id === examId)?.title || "الامتحان";
       // v41 (W5): الحذف بيمسح أسئلة الامتحان وفهرس محاولاته كمان —
       // المحاولات اللي اتسلمت نفسها والنتايج بتفضل موجودة.
-      if (!confirm("حذف الامتحان ده وأسئلته وفهرس محاولاته؟ المحاولات اللي اتسلمت والنتايج هتفضل موجودة.")) return;
+      if (!confirm(`حذف امتحان «${examTitle}» وأسئلته وفهرس محاولاته نهائيًا؟ المحاولات اللي اتسلمت هتفضل في قاعدة البيانات بس مش هتقدر توصل لنتايجها من الموقع.`)) return;
       const qs = await getDocs(query(collection(db, "questions"), where("examId", "==", examId)));
       await Promise.all(qs.docs.map(d => deleteDoc(d.ref)));
       await deleteDoc(doc(db, "exams", examId));
@@ -1883,6 +2140,18 @@ async function renderExams() {
           await batch.commit();
         }
       } catch { /* تجاهل */ }
+      // v48: تنبيهات تصحيح وجلسات الامتحان المحذوف بتتمسح معاه —
+      // watchFeed كانت بتفضل تنبّه على مقالي امتحان مش موجود أصلًا.
+      for (const coll of ["watchFeed", "examSessions"]) {
+        try {
+          const snap2 = await getDocs(query(collection(db, coll), where("examId", "==", examId)));
+          for (let i = 0; i < snap2.docs.length; i += 500) {
+            const batch = writeBatch(db);
+            snap2.docs.slice(i, i + 500).forEach(d => batch.delete(d.ref));
+            await batch.commit();
+          }
+        } catch { /* تجاهل */ }
+      }
       if (currentExamId === examId) { currentExamId = null; hide($("examEditor")); }
       await renderExams();
     }));
@@ -1901,6 +2170,15 @@ async function openExamEditor(examId) {
   $("examEditorStatus").textContent = exam.status === "published"
     ? "الامتحان منشور — تقدر تعدّل بياناته وأسئلته ودرجاتها."
     : "الامتحان مسودة — ضيف الأسئلة وبعدين انشره.";
+  // v48: تحذير لو فيه محاولات مسلمة — تعديل الأسئلة/الدرجات بعد
+  // التسليم بيغيّر المجموع والنسب بأثر رجعي لكل الطلبة.
+  try {
+    const attSnap = await getDocs(query(collection(db, "attempts"),
+      where("examId", "==", examId), limit(1)));
+    if (!attSnap.empty) {
+      $("examEditorStatus").textContent += " ⚠️ فيه طلبة سلّموا الامتحان ده خلاص — تعديل الأسئلة أو الدرجات هيغيّر المجموع والنسب للي سلّموا.";
+    }
+  } catch { /* تجاهل */ }
   $("questionForm").style.display = "";
   $("publishExamBtn").style.display = exam.status === "published" ? "none" : "";
   $("unpublishExamBtn").style.display = exam.status === "published" ? "" : "none";
@@ -1942,20 +2220,26 @@ async function saveExamEdit() {
   const durationMin = parseInt($("editExamDuration").value, 10);
   const startVal = $("editExamStartAt").value;
   if (!title || !classId || !durationMin || durationMin < 1) {
-    err.textContent = "املأ العنوان والصف والمدة."; show(err); return;
+    err.textContent = "املأ العنوان والصف والمدة."; show(err); return false;
   }
   const solutionVideoUrl = $("editExamSolutionVideoUrl").value.trim();
   if (solutionVideoUrl && !/^https?:\/\//i.test(solutionVideoUrl)) {
-    err.textContent = "رابط فيديو الحل لازم يبدأ بـ https:// — أو سيبه فاضي."; show(err); return;
+    err.textContent = "رابط فيديو الحل لازم يبدأ بـ https:// — أو سيبه فاضي."; show(err); return false;
   }
-  const allowedStudentIds = await computeAllowedStudentIds(classId);
-  await updateDoc(doc(db, "exams", currentExamId), {
-    title, classId, durationMin, startAt: startVal ? new Date(startVal) : null,
-    solutionVideoUrl, allowedStudentIds,
-    solutionImages: pendingSolutionImages // v45: صور حل الامتحان
-  });
+  try {
+    const allowedStudentIds = await computeAllowedStudentIds(classId);
+    await updateDoc(doc(db, "exams", currentExamId), {
+      title, classId, durationMin, startAt: startVal ? new Date(startVal) : null,
+      solutionVideoUrl, allowedStudentIds,
+      solutionImages: pendingSolutionImages // v45: صور حل الامتحان
+    });
+  } catch (e) {
+    err.textContent = "حصلت مشكلة أثناء حفظ التعديلات: " + e.message; show(err);
+    return false;
+  }
   await renderExams();
   await openExamEditor(currentExamId);
+  return true;
 }
 
 // ---------- v45: صور حل الامتحان ----------
@@ -2025,7 +2309,8 @@ async function unpublishExam(examId) {
   const id = examId || currentExamId;
   if (!id) return;
   if (!confirm("الطلبة مش هيشوفوا الامتحان بعد كده. المحاولات اللي اتسلمت هتفضل موجودة بنتايجها. متأكد؟")) return;
-  await updateDoc(doc(db, "exams", id), { status: "draft" });
+  // v48: everPublished بتتسجل هنا كمان عشان إعادة النشر ما تكررش الإشعارات
+  await updateDoc(doc(db, "exams", id), { status: "draft", everPublished: true });
   await renderExams();
   if (currentExamId === id) await openExamEditor(id);
 }
@@ -2203,16 +2488,21 @@ function questionImageDataUrl(img) {
 
 // معاينة صورة السؤال المرفوعة
 let pendingImageData = "";
+let pendingImageProcessing = false; // v48: صورة لسه بتتجهز — الحفظ يستنى
 function previewQuestionImage() {
   const file = $("qImageFile").files[0];
   pendingImageData = "";
   hide($("qImagePreview"));
   if (!file) return;
+  pendingImageProcessing = true;
   const reader = new FileReader();
+  reader.onerror = () => { pendingImageProcessing = false; };
   reader.onload = () => {
     const img = new Image();
+    img.onerror = () => { pendingImageProcessing = false; };
     img.onload = () => {
       pendingImageData = questionImageDataUrl(img);
+      pendingImageProcessing = false;
       $("qImagePreview").src = pendingImageData;
       show($("qImagePreview"));
     };
@@ -2223,17 +2513,22 @@ function previewQuestionImage() {
 
 // معاينة صورة حل السؤال المرفوعة (v45) — نفس ضغط صورة السؤال (2400 / 0.88)
 let pendingSolutionImageData = "";
+let pendingSolutionImageProcessing = false;
 function previewQuestionSolutionImage() {
   const file = $("qSolutionImageFile").files[0];
   pendingSolutionImageData = "";
   hide($("qSolutionImagePreview"));
   hide($("removeSolutionImageBtn"));
   if (!file) return;
+  pendingSolutionImageProcessing = true;
   const reader = new FileReader();
+  reader.onerror = () => { pendingSolutionImageProcessing = false; };
   reader.onload = () => {
     const img = new Image();
+    img.onerror = () => { pendingSolutionImageProcessing = false; };
     img.onload = () => {
       pendingSolutionImageData = questionImageDataUrl(img);
+      pendingSolutionImageProcessing = false;
       $("qSolutionImagePreview").src = pendingSolutionImageData;
       show($("qSolutionImagePreview"));
       show($("removeSolutionImageBtn"));
@@ -2295,13 +2590,20 @@ function cancelEditQuestion() {
 async function addQuestion() {
   const err = $("addQuestionError"); hide(err);
   if (!currentExamId) return;
+  // v48: صورة لسه بتتجهز (FileReader) — الحفظ قبل ما تخلص كان بيحفظ
+  // السؤال من غير الصورة بصمت
+  if (pendingImageProcessing || pendingSolutionImageProcessing) {
+    err.textContent = "استنى ثانية لحد ما الصورة تتجهز وبعدين احفظ."; show(err); return;
+  }
   const type = $("qType").value;
   const text = $("qText").value.trim();
   const marks = parseFloat($("qMarks").value);
   const imageUrl = pendingImageData || $("qImageUrl").value.trim();
   if ((!text && !imageUrl) || !marks || marks <= 0) { err.textContent = "اكتب نص السؤال أو أضف صورة، وحدد الدرجة."; show(err); return; }
-  if (imageUrl && imageUrl.length > 950000) {
-    err.textContent = "الصورة كبيرة أوي. استخدم رابط صورة أو صورة أصغر."; show(err); return;
+  // v48: صورة السؤال + صورة الحل في نفس المستند — مجموعهم لازم يدخل
+  // حد Firestore وإلا الحفظ بيفشل (وكان بيفشل بصمت)
+  if (!questionDocSizeOk(imageUrl.startsWith("data:") ? imageUrl.length : 0, pendingSolutionImageData.length)) {
+    err.textContent = "صورة السؤال وصورة الحل مع بعض كبار أوي. صغّر واحدة فيهم أو استخدم رابط لصورة السؤال."; show(err); return;
   }
   const data = { examId: currentExamId, type, text, imageUrl, marks, createdAt: serverTimestamp(), solutionImage: pendingSolutionImageData }; // v45: صورة حل السؤال (فاضية = مفيش)
   // v41: الإجابة الصحيحة ما بتتكتبش في مستند السؤال أبدًا — بتتكتب في answerKeys/{examId} بس
@@ -2312,23 +2614,27 @@ async function addQuestion() {
     data.options = options;
     correctIndex = parseInt(document.querySelector('input[name="qCorrect"]:checked').value, 10);
   }
-  if (editingQuestionId) {
-    delete data.createdAt;
-    await updateDoc(doc(db, "questions", editingQuestionId), data);
-    if (type === "mcq") await writeAnswerKeyEntry(currentExamId, editingQuestionId, correctIndex);
-    else await deleteAnswerKeyEntry(currentExamId, editingQuestionId); // اتحوّل لمقالي — امسح إجابته من المفتاح
-    cancelEditQuestion();
-  } else {
-    const existing = await getQuestions(currentExamId);
-    data.order = existing.length;
-    const ref = await addDoc(collection(db, "questions"), data);
-    if (type === "mcq") await writeAnswerKeyEntry(currentExamId, ref.id, correctIndex);
-    $("qText").value = ""; $("qImageUrl").value = ""; $("qImageFile").value = "";
-    pendingImageData = ""; hide($("qImagePreview"));
-    removeQuestionSolutionImage(); // v45: صفّر صورة الحل كمان
-    [0, 1, 2, 3].forEach(i => { $("qOpt" + i).value = ""; });
+  try {
+    if (editingQuestionId) {
+      delete data.createdAt;
+      await updateDoc(doc(db, "questions", editingQuestionId), data);
+      if (type === "mcq") await writeAnswerKeyEntry(currentExamId, editingQuestionId, correctIndex);
+      else await deleteAnswerKeyEntry(currentExamId, editingQuestionId); // اتحوّل لمقالي — امسح إجابته من المفتاح
+      cancelEditQuestion();
+    } else {
+      const existing = await getQuestions(currentExamId);
+      data.order = nextQuestionOrder(existing); // v48: بعد أكبر order مش عدد الأسئلة
+      const ref = await addDoc(collection(db, "questions"), data);
+      if (type === "mcq") await writeAnswerKeyEntry(currentExamId, ref.id, correctIndex);
+      $("qText").value = ""; $("qImageUrl").value = ""; $("qImageFile").value = "";
+      pendingImageData = ""; hide($("qImagePreview"));
+      removeQuestionSolutionImage(); // v45: صفّر صورة الحل كمان
+      [0, 1, 2, 3].forEach(i => { $("qOpt" + i).value = ""; });
+    }
+    await renderQuestions();
+  } catch (e) {
+    err.textContent = "حصلت مشكلة أثناء حفظ السؤال: " + e.message; show(err);
   }
-  await renderQuestions();
 }
 
 // ---------- رفع صور أسئلة بالجملة ----------
@@ -2479,7 +2785,7 @@ async function saveBulkImageQuestions() {
   let saved = 0;
   try {
     const existing = await getQuestions(examId);
-    let order = existing.length;
+    let order = nextQuestionOrder(existing);
     for (const it of bulkImageItems) {
       prog.textContent = `بيتحفظ... ${saved + 1}/${bulkImageItems.length}`;
       const data = { examId, type: it.type, text: "", imageUrl: it.dataUrl, marks: it.marks, createdAt: serverTimestamp(), order: order++ };
@@ -2514,42 +2820,73 @@ async function saveBulkImageQuestions() {
 async function publishExam() {
   const err = $("publishError"); hide(err);
   if (!currentExamId) return;
-  const questions = await getQuestions(currentExamId);
-  if (questions.length === 0) { err.textContent = "لازم تضيف سؤال واحد على الأقل قبل النشر."; show(err); return; }
-  const examSnap = await getDoc(doc(db, "exams", currentExamId));
-  const exam = examSnap.data();
-  // v41 (W5): احفظ قايمة النشر لطلبة معينين من حالة المحرر الأول —
-  // وبعدين انشر بنفس القايمة المحفوظة (مش القايمة القديمة في المستند).
-  const publishClassId = $("editExamClass")?.value || exam.classId;
-  const allowedStudentIds = await computeAllowedStudentIds(publishClassId);
-  await updateDoc(doc(db, "exams", currentExamId), { status: "published", publishedAt: serverTimestamp(), allowedStudentIds });
-
-  // طابور إشعارات الموبايل: امتحان جديد اتنشر (بيقراه مرسل الإشعارات)
-  const restrictedTo = allowedStudentIds.length ? allowedStudentIds : null;
   try {
-    const queueDoc = {
-      type: "exam_published", examId: currentExamId, classId: exam.classId,
-      examTitle: exam.title, sent: false, createdAt: serverTimestamp()
-    };
-    if (restrictedTo) queueDoc.allowedStudentIds = restrictedTo;
-    await addDoc(collection(db, "notifyQueue"), queueDoc);
-  } catch { /* تجاهل */ }
+    const questions = await getQuestions(currentExamId);
+    if (questions.length === 0) { err.textContent = "لازم تضيف سؤال واحد على الأقل قبل النشر."; show(err); return; }
+    // v48: سؤال اختياري من غير مفتاح إجابة ما يعديش للنشر — كان بيعدي
+    // وتصحيح كل الطلبة يفشل بعد التسليم
+    const keyMap = await getAnswerKeySafe(currentExamId);
+    const missingKeys = missingMcqKeys(questions, keyMap);
+    if (missingKeys.length) {
+      err.textContent = `فيه ${missingKeys.length} سؤال اختياري من غير إجابة صحيحة متسجلة — عدّل كل سؤال فيهم واختار الإجابة الصحيحة واحفظه، وبعدين انشر.`;
+      show(err); return;
+    }
+    const examSnap = await getDoc(doc(db, "exams", currentExamId));
+    const exam = examSnap.data();
+    // v48: النشر بيحفظ تعديلات المحرر الأول (العنوان/الصف/المدة/الموعد/
+    // فيديو وصور الحل) — قبل كده كان بيحفظ قايمة الطلبة بس والتعديلات
+    // اللي ما اتحفظتش بتضيع والامتحان يتنشر بالبيانات القديمة.
+    const title = $("editExamTitle").value.trim() || exam.title;
+    const publishClassId = $("editExamClass")?.value || exam.classId;
+    const durationMin = parseInt($("editExamDuration").value, 10) || exam.durationMin;
+    const startVal = $("editExamStartAt").value;
+    const startAt = startVal ? new Date(startVal) : null;
+    const solutionVideoUrl = $("editExamSolutionVideoUrl").value.trim();
+    if (solutionVideoUrl && !/^https?:\/\//i.test(solutionVideoUrl)) {
+      err.textContent = "رابط فيديو الحل لازم يبدأ بـ https:// — أو سيبه فاضي."; show(err); return;
+    }
+    const allowedStudentIds = await computeAllowedStudentIds(publishClassId);
+    // v48: إعادة النشر بعد غلق ما بتكررش إشعارات «امتحان جديد»
+    const firstPublish = exam.everPublished !== true;
+    await updateDoc(doc(db, "exams", currentExamId), {
+      title, classId: publishClassId, durationMin, startAt,
+      solutionVideoUrl, solutionImages: pendingSolutionImages,
+      status: "published", publishedAt: serverTimestamp(), allowedStudentIds,
+      everPublished: true
+    });
 
-  // إشعارات لطلبة الصف وأولياء أمورهم (اللي الامتحان متاح لهم بس لو فيه تقييد)
-  const studentsSnap = await getDocs(query(collection(db, "students"), where("classId", "==", exam.classId)));
-  for (const d of studentsSnap.docs) {
-    if (restrictedTo && !restrictedTo.includes(d.id)) continue;
-    const s = { id: d.id, ...d.data() };
-    let uid = null;
-    try {
-      const li = await getDoc(doc(db, "loginIndex", s.code));
-      if (li.exists()) uid = li.data().uid || null;
-    } catch { /* تجاهل */ }
-    await notifyStudentAndParent(s, "exam_published",
-      `امتحان جديد: «${exam.title}» — المدة ${exam.durationMin} دقيقة${exam.startAt ? " — يبدأ " + fmtDate(exam.startAt) : ""}.`, uid);
+    if (firstPublish) {
+      // طابور إشعارات الموبايل: امتحان جديد اتنشر (بيقراه مرسل الإشعارات)
+      const restrictedTo = allowedStudentIds.length ? allowedStudentIds : null;
+      try {
+        const queueDoc = {
+          type: "exam_published", examId: currentExamId, classId: publishClassId,
+          examTitle: title, sent: false, createdAt: serverTimestamp()
+        };
+        if (restrictedTo) queueDoc.allowedStudentIds = restrictedTo;
+        await addDoc(collection(db, "notifyQueue"), queueDoc);
+      } catch { /* تجاهل */ }
+
+      // إشعارات لطلبة الصف وأولياء أمورهم (اللي الامتحان متاح لهم بس لو فيه تقييد)
+      // v48: الإشعارات بتروح لصف الامتحان المحفوظ فعلًا (مش الصف القديم)
+      const studentsSnap = await getDocs(query(collection(db, "students"), where("classId", "==", publishClassId)));
+      for (const d of studentsSnap.docs) {
+        if (restrictedTo && !restrictedTo.includes(d.id)) continue;
+        const st = { id: d.id, ...d.data() };
+        let uid = null;
+        try {
+          const li = await getDoc(doc(db, "loginIndex", st.code));
+          if (li.exists()) uid = li.data().uid || null;
+        } catch { /* تجاهل */ }
+        await notifyStudentAndParent(st, "exam_published",
+          `امتحان جديد: «${title}» — المدة ${durationMin} دقيقة${startAt ? " — يبدأ " + fmtDate(startAt) : ""}.`, uid);
+      }
+    }
+    await renderExams();
+    await openExamEditor(currentExamId);
+  } catch (e) {
+    err.textContent = "حصلت مشكلة أثناء النشر: " + e.message; show(err);
   }
-  await renderExams();
-  await openExamEditor(currentExamId);
 }
 
 // ---------- تصحيح المقالي ----------
@@ -2563,8 +2900,10 @@ let gradingExamTitles = new Map();      // examId -> العنوان (للعرض 
 // بتتعلم «الأحدث». مفيش دمج «الأحدث بس» يخفي إجابات محاولات أقدم
 // لسه مستنية تصحيح — المنطق النقي في grading-utils.js (buildPendingEssays).
 async function getPendingEssays() {
+  // v48: المحاولات المستنية تصحيح حالتها submitted بس — الاستعلام
+  // بيجيب دول بس بدل كل المحاولات في التاريخ (قراءات أقل بكتير)
   const [snap, indexSnap] = await Promise.all([
-    getDocs(collection(db, "attempts")),
+    getDocs(query(collection(db, "attempts"), where("status", "==", "submitted"))),
     getDocs(collection(db, "attemptIndex"))
   ]);
   const attempts = snap.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -2589,8 +2928,13 @@ function paintGradingBadge(count) {
 }
 
 async function updateGradingBadge() {
-  const pending = await getPendingEssays();
-  paintGradingBadge(pending.length);
+  // v48: الشارة من watchFeed (مستندات المستني بس) بدل قراءة كل
+  // المحاولات والفهرس عند كل دخول مدرس
+  try {
+    const snap = await getDocs(collection(db, "watchFeed"));
+    const count = snap.docs.reduce((sum, d) => sum + (d.data().pendingEssays || 0), 0);
+    paintGradingBadge(count);
+  } catch { /* تجاهل — الشارة مش شرط */ }
 }
 
 async function renderGradingQueue() {
@@ -2697,11 +3041,19 @@ async function gradeEssay(attempt, question, val, questionsOpt, comment) {
   const finalScore = (mcqScore || 0) + essayScore;
   const totalMarks = questions.reduce((sum, q) => sum + q.marks, 0);
 
-  await updateDoc(doc(db, "attempts", attempt.id), {
-    essayGrades, essayComments, finalScore,
+  // v48: الكتابة بمسارات حقول للسؤال ده بس — كتابة خريطة essayGrades
+  // كلها من نسخة محلية قديمة كانت بتمسح تصحيح سؤال تاني اتعمل من
+  // تبويب/جهاز تاني في نفس الوقت
+  const update = {
+    [`essayGrades.${question.id}`]: val,
+    finalScore,
     ...(attempt.mcqScore == null ? { mcqScore, mcqCorrect } : {}),
     status: allGraded ? "graded" : "submitted"
-  });
+  };
+  if (typeof comment === "string") {
+    update[`essayComments.${question.id}`] = comment.trim() ? comment.trim() : deleteField();
+  }
+  await updateDoc(doc(db, "attempts", attempt.id), update);
 
   // تحديث/مسح تنبيه التصحيح (watchFeed)
   try {
@@ -2710,7 +3062,9 @@ async function gradeEssay(attempt, question, val, questionsOpt, comment) {
     else await setDoc(doc(db, "watchFeed", attempt.id), { pendingEssays: pendingLeft }, { merge: true });
   } catch { /* تجاهل */ }
 
-  if (allGraded) {
+  // v48: إشعار الدرجة بيتبعت مرة واحدة عند الانتقال لـ graded —
+  // إعادة اعتماد نفس الدرجة ما بتكررش «درجتك ظهرت»
+  if (allGraded && attempt.status !== "graded") {
     const studentSnap = await getDoc(doc(db, "students", attempt.studentId));
     const examSnap = await getDoc(doc(db, "exams", attempt.examId));
     if (studentSnap.exists() && examSnap.exists()) {
@@ -2721,7 +3075,7 @@ async function gradeEssay(attempt, question, val, questionsOpt, comment) {
       // طابور إشعارات الموبايل: الدرجة ظهرت (بيقراه مرسل الإشعارات)
       try {
         await addDoc(collection(db, "notifyQueue"), {
-          type: "grade", studentId: attempt.studentId,
+          type: "grade", studentId: attempt.studentId, examId: attempt.examId,
           examTitle: examSnap.data().title, finalScore, totalMarks,
           sent: false, createdAt: serverTimestamp()
         });
@@ -2731,39 +3085,63 @@ async function gradeEssay(attempt, question, val, questionsOpt, comment) {
 }
 
 async function resetAttempt(attemptId) {
-  if (!confirm("هتفتح المحاولة من جديد للطالب، وهتتمسح درجته الحالية وهيتلغي تصحيح المقالي المستني. متأكد؟")) return;
-  // نقرأ المحاولة الأول عشان نعرف الطالب والامتحان
+  // v48: تأكيد واضح بالاسم والامتحان والدرجة قبل أي مسح — التأكيد
+  // العام القديم مسح درجة نهائية 17/17 لطالبة من غير ما المدرس ياخد
+  // باله. والإجابات والدرجات ما بتتمسحش من المستند (الحالة reset بس)
+  // عشان يبقى فيه أثر قابل للمراجعة، وتصحيح المقالي المستني بيتلغي
+  // زي ما المستر طلب (الطابور بيستثني reset + watchFeed بيتمسح).
   let att = null;
-  try { const s = await getDoc(doc(db, "attempts", attemptId)); if (s.exists()) att = s.data(); } catch { /* تجاهل */ }
-  const resetData = {
-    status: "reset", answers: {}, answerImages: {}, essayGrades: {}, essayComments: {},
-    mcqScore: null, finalScore: null, resetAt: serverTimestamp()
-  };
-  if (att?.studentId && att?.examId) {
-    // إعادة المحاولة بتلغي كل محاولات الطالب في الامتحان ده (مش المحاولة اللي اتداس عليها بس)
-    // عشان تصحيح المقالي المستني يتلغي خالص حتى لو في محاولة قديمة تانية
-    try {
-      const allSnap = await getDocs(query(collection(db, "attempts"),
-        where("studentId", "==", att.studentId), where("examId", "==", att.examId)));
-      const toReset = allSnap.docs.filter(d => d.data().status !== "reset");
-      for (const d of toReset) {
-        await updateDoc(doc(db, "attempts", d.id), resetData);
-        try { await deleteDoc(doc(db, "watchFeed", d.id)); } catch { /* تجاهل */ }
-      }
-      // مفيش أي محاولة باقية — نمسح فهرس المحاولات عشان الطالب يقدر يدخل من جديد
-      try { await deleteDoc(doc(db, "attemptIndex", attemptIndexId(att.studentId, att.examId))); } catch { /* تجاهل */ }
-      // v41: امسح جلسة الامتحان كمان عشان «إعادة المحاولة» تبدأ جلسة جديدة
-      // بوقت كامل (best effort — لو قواعد v7 ما سمحتش بحذف المدرس للجلسة،
-      // بدء الامتحان هيتعامل مع الجلسة القديمة كـ«إعادة محاولة» ويكمّل
-      // بالمؤقت المحلي لو الكتابة فوقها اترفضت).
-      try { await deleteDoc(doc(db, "examSessions", examSessionId(att.studentId, att.examId))); } catch { /* تجاهل */ }
-    } catch { /* تجاهل */ }
-  } else {
-    // لو معرفناش الطالب/الامتحان، نعمل reset للمحاولة دي بس (السلوك القديم)
-    await updateDoc(doc(db, "attempts", attemptId), resetData);
-    try { await deleteDoc(doc(db, "watchFeed", attemptId)); } catch { /* تجاهل */ }
+  try {
+    const snap = await getDoc(doc(db, "attempts", attemptId));
+    if (snap.exists()) att = { id: snap.id, ...snap.data() };
+  } catch (e) { alert("حصلت مشكلة في قراءة المحاولة: " + e.message); return; }
+  if (!att) { alert("المحاولة دي مش موجودة."); return; }
+
+  let studentName = att.studentName || "الطالب";
+  let examTitle = "الامتحان";
+  let totalMarks = null;
+  let allAttempts = [att];
+  try {
+    const [studentSnap, examSnap, questions, allSnap] = await Promise.all([
+      getDoc(doc(db, "students", att.studentId)),
+      getDoc(doc(db, "exams", att.examId)),
+      getQuestions(att.examId),
+      getDocs(query(collection(db, "attempts"),
+        where("studentId", "==", att.studentId), where("examId", "==", att.examId)))
+    ]);
+    if (studentSnap.exists()) studentName = studentSnap.data().name || studentName;
+    if (examSnap.exists()) examTitle = examSnap.data().title || examTitle;
+    totalMarks = questions.reduce((sum, q) => sum + q.marks, 0) || null;
+    allAttempts = allSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+  } catch (e) { alert("حصلت مشكلة قبل إعادة المحاولة: " + e.message); return; }
+
+  const toReset = allAttempts.filter(a => a.status !== "reset");
+  if (!confirm(resetConfirmText({
+    studentName, examTitle, status: att.status,
+    finalScore: att.finalScore, totalMarks, attemptsCount: toReset.length
+  }))) return;
+
+  try {
+    // إعادة المحاولة بتلغي كل محاولات الطالب في الامتحان ده (مش المحاولة
+    // اللي اتداس عليها بس) عشان تصحيح المقالي المستني يتلغي خالص حتى
+    // لو في محاولة قديمة تانية — طلب المستر الأصلي.
+    for (const a of toReset) {
+      await updateDoc(doc(db, "attempts", a.id), {
+        status: "reset", resetAt: serverTimestamp()
+      });
+      try { await deleteDoc(doc(db, "watchFeed", a.id)); } catch { /* تجاهل */ }
+    }
+    // مفيش أي محاولة باقية — نمسح فهرس المحاولات عشان الطالب يقدر يدخل من جديد
+    await deleteDoc(doc(db, "attemptIndex", attemptIndexId(att.studentId, att.examId)));
+    // امسح جلسة الامتحان كمان عشان «إعادة المحاولة» تبدأ جلسة جديدة بوقت كامل
+    try { await deleteDoc(doc(db, "examSessions", examSessionId(att.studentId, att.examId))); } catch { /* تجاهل */ }
+  } catch (e) {
+    // v48: الأخطاء بتظهر بدل ما تتبلع — المدرس لازم يعرف إن الإعادة ما تمتش
+    alert("حصلت مشكلة أثناء إعادة المحاولة: " + e.message);
+    return;
   }
   await renderResults();
+  updateGradingBadge();
 }
 
 // v41 — إعادة حساب درجة الاختياري لمحاولة (المدرس بس):
@@ -2861,14 +3239,20 @@ async function showNotTaken() {
     const examSnap = await getDoc(doc(db, "exams", examId));
     if (!examSnap.exists()) { panel.innerHTML = `<p class="hint">الامتحان ده مش موجود.</p>`; return; }
     const exam = { id: examSnap.id, ...examSnap.data() };
-    const [studentsSnap, attemptsSnap, classes] = await Promise.all([
+    const [studentsSnap, attemptsSnap, classes, sessionsSnap] = await Promise.all([
       getDocs(collection(db, "students")),
       getDocs(query(collection(db, "attempts"), where("examId", "==", examId))),
-      getClasses()
+      getClasses(),
+      // v48: جلسات نشطة = بدأوا ولسه ما سلّموش (بيتميزوا في القايمة)
+      getDocs(query(collection(db, "examSessions"), where("examId", "==", examId))).catch(() => ({ docs: [] }))
     ]);
     const students = studentsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
     const attempts = attemptsSnap.docs.map(d => d.data());
-    const { missing, takenCount, totalCount } = computeNotTaken(exam, students, attempts);
+    const startedIds = new Set(sessionsSnap.docs
+      .filter(d => d.data().status === "active")
+      .map(d => d.data().studentId));
+    const { missing, started, takenCount, totalCount } = computeNotTaken(exam, students, attempts, startedIds);
+    const startedIdSet = new Set(started.map(s2 => s2.id));
     if (!missing.length) {
       panel.innerHTML = `<div class="card"><p class="success-text">كل الطلبة امتحنوا ✅ (${takenCount} من ${totalCount})</p></div>`;
       return;
@@ -2877,14 +3261,14 @@ async function showNotTaken() {
     const copyText = buildNotTakenCopyText(groups);
     panel.innerHTML = `
       <div class="card">
-        <p><strong>ممتحنش: ${missing.length} من ${totalCount}</strong> — امتحن: ${takenCount}</p>
+        <p><strong>ممتحنش: ${missing.length} من ${totalCount}</strong> — امتحن: ${takenCount}${started.length ? ` — بدأوا ولسه ما سلّموش: ${started.length}` : ""}</p>
         <button class="btn btn-primary btn-small" id="copyNotTakenBtn" type="button">نسخ القائمة 📋</button>
         <span id="copyNotTakenMsg" class="success-text hidden">اتنسخت ✅</span>
         ${groups.map(g => `
           <h4 class="class-group-title">🍎 ${esc(g.className)} (${g.students.length})</h4>
           ${g.students.map(s => `
             <div class="list-item"><div class="item-main">
-              <span class="item-title">${esc(s.name)}</span>
+              <span class="item-title">${esc(s.name)}</span>${startedIdSet.has(s.id) ? ` <span class="status-chip status-pending">بدأ ولسه ما سلّمش</span>` : ""}
               <div class="item-sub">الكود: ${esc(s.code || "—")} — الصف: ${esc(g.className)}</div>
             </div></div>`).join("")}`).join("")}
       </div>`;
@@ -2926,8 +3310,9 @@ async function renderWeeklyReport() {
     const examTotals = new Map();
     await Promise.all(examIdsInWeek.map(async (eid) => {
       const ex = exams.find(x => x.id === eid);
+      if (!ex) return; // v48: امتحان محذوف — برّه النسبة خالص
       const qs = await getQuestions(eid);
-      examTotals.set(eid, { title: ex?.title || "امتحان", total: qs.reduce((s, q) => s + q.marks, 0) });
+      examTotals.set(eid, { title: ex.title || "امتحان", total: qs.reduce((s, q) => s + q.marks, 0) });
     }));
     const { groups, range } = computeWeeklyReport(students, attempts, examTotals, classes, Date.now(), weeklyWeeksAgo);
     label.textContent = `الفترة: ${range.label}`;
@@ -2944,7 +3329,7 @@ async function renderWeeklyReport() {
           <div class="item-main">
             <span class="item-title">${esc(r.student.name)}</span>
             <div class="item-sub">امتحانات: ${r.takenCount} — النسبة الكلية: ${r.totalPct == null ? "—" : r.totalPct + "%"}${r.pendingCount ? ` — ⏳ مستني التصحيح: ${r.pendingCount}` : ""}${r.takenCount === 0 ? " — ممتحنش الأسبوع ده" : ""}</div>
-            ${r.exams.map(e => `<div class="item-sub">• ${esc(e.title)}: ${e.graded ? `${e.score}/${e.total} (${e.pct ?? "—"}%)` : "مستني التصحيح"}</div>`).join("")}
+            ${r.exams.map(e => `<div class="item-sub">• ${esc(e.title)}: ${e.deleted ? "مش محسوب في النسبة" : e.graded ? `${e.score}/${e.total} (${e.pct ?? "—"}%)` : "مستني التصحيح"}</div>`).join("")}
           </div>
           <div class="item-actions"><button class="btn btn-ghost btn-small" data-trend="${r.student.id}" type="button">📊 اتجاه المستوى</button></div>
           <div id="trend-${r.student.id}"></div>
@@ -3045,17 +3430,62 @@ function openRegrade(attempt, questions) {
       if (c) essayComments[q.id] = c; else delete essayComments[q.id];
     }
     const essayScore = essays.reduce((sum, q) => sum + (essayGrades[q.id] || 0), 0);
-    await updateDoc(doc(db, "attempts", attempt.id), {
-      essayGrades, essayComments, finalScore: (attempt.mcqScore || 0) + essayScore, status: "graded"
-    });
-    try { await deleteDoc(doc(db, "watchFeed", attempt.id)); } catch { /* تجاهل */ }
-    await renderResults();
+    const errEl = $("rg-err-" + attempt.id);
+    try {
+      // v48: لو درجة الاختياري لسه null (فشل تصحيح أثناء التسليم) نحسبها
+      // من المفاتيح الأول — المجموع كان بيطلع ناقص ونهائي بصمت
+      let mcqScore = attempt.mcqScore;
+      let mcqCorrect = attempt.mcqCorrect;
+      if (mcqScore == null) {
+        const keyMap = await getAnswerKey(attempt.examId);
+        assertKeyComplete(questions, keyMap);
+        const graded = computeMcq(questions, attempt.answers || {}, keyMap);
+        mcqScore = graded.mcqScore;
+        mcqCorrect = graded.mcqCorrect;
+      }
+      const finalScore = mcqScore + essayScore;
+      await updateDoc(doc(db, "attempts", attempt.id), {
+        essayGrades, essayComments, finalScore,
+        ...(attempt.mcqScore == null ? { mcqScore, mcqCorrect } : {}),
+        status: "graded"
+      });
+      try { await deleteDoc(doc(db, "watchFeed", attempt.id)); } catch { /* تجاهل */ }
+      // v48: الطالب بيوصله إشعار بتعديل التصحيح (كان صامت تمامًا)
+      try {
+        const [studentSnap, examSnap] = await Promise.all([
+          getDoc(doc(db, "students", attempt.studentId)),
+          getDoc(doc(db, "exams", attempt.examId))
+        ]);
+        if (studentSnap.exists() && examSnap.exists()) {
+          const st = { id: studentSnap.id, ...studentSnap.data() };
+          const totalMarks = questions.reduce((sum, q) => sum + q.marks, 0);
+          await notifyStudentAndParent(st, "grade_approved",
+            `درجة «${st.name}» في امتحان «${examSnap.data().title}»: ${finalScore} من ${totalMarks}.`,
+            attempt.uid || null);
+          await addDoc(collection(db, "notifyQueue"), {
+            type: "grade", studentId: attempt.studentId, examId: attempt.examId,
+            examTitle: examSnap.data().title, finalScore, totalMarks,
+            sent: false, createdAt: serverTimestamp()
+          });
+        }
+      } catch { /* التصحيح اتحفظ — الإشعار مش شرط */ }
+      await renderResults();
+    } catch (e) {
+      if (errEl) { errEl.textContent = "حصلت مشكلة أثناء حفظ التصحيح: " + e.message; show(errEl); }
+    }
   });
 }
 
 // ---------- إشعارات المدرس ----------
 async function renderTeacherNotifications() {
-  const snap = await getDocs(collection(db, "notifications"));
+  // v48: آخر 100 بس من السيرفر بدل قراءة المجموعة كلها كل فتح
+  let snap;
+  try {
+    snap = await getDocs(query(collection(db, "notifications"),
+      orderBy("createdAt", "desc"), limit(100)));
+  } catch {
+    snap = await getDocs(collection(db, "notifications")); // fallback لو الفهرس مش جاهز
+  }
   const items = snap.docs.map(d => ({ id: d.id, ...d.data() }))
     .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0))
     .slice(0, 100);
@@ -3199,7 +3629,9 @@ async function createExamSession(studentId, examId, durationMs) {
       answerImages: {},
       reentryCount: 0,
       reentryForAttemptId: null,
-      pickingCount: 0 // v44: عدّاد لقطات الكاميرا — حد الـ5 بيفضل بعد التحديث
+      pickingCount: 0, // v44 (قديم — للتوافق)
+      pickCounts: {}, // v48: لقطات ناجحة لكل سؤال مقالي
+      violations: 0, hiddenTotalMs: 0 // v48: مخالفات الخروج بتفضل بعد التحديث
     });
     return endsAt.toMillis();
   } catch (e) {
@@ -3236,15 +3668,50 @@ async function reenterExamSession(studentId, examId, newCount, oldAttemptId) {
 let progressSaveTimer = null;
 function scheduleProgressSave() {
   if (!examRun || examRun.submitted || !examRun.sessionId) return;
+  backupAnswersLocal();
   if (progressSaveTimer) clearTimeout(progressSaveTimer);
   progressSaveTimer = setTimeout(saveExamProgress, 2000);
+}
+// v48: نسخة احتياطية محلية فورية لإجابات الاختياري ونصوص المقالي —
+// لو الكاميرا قتلت التبويب قبل ما الحفظ يوصل السيرفر، الإجابات
+// بترجع من هنا عند الاستكمال (الصور كبيرة على localStorage فمش هنا).
+function backupAnswersLocal() {
+  if (!examRun || !session?.studentId) return;
+  try {
+    localStorage.setItem(`tafaha_backup_${session.studentId}_${examRun.examId}`,
+      JSON.stringify({ answers: examRun.answers || {}, at: Date.now() }));
+  } catch { /* تجاهل */ }
+}
+function readAnswersLocal(studentId, examId) {
+  try {
+    const raw = localStorage.getItem(`tafaha_backup_${studentId}_${examId}`);
+    return raw ? (JSON.parse(raw).answers || {}) : {};
+  } catch { return {}; }
+}
+function clearAnswersLocal(studentId, examId) {
+  try { localStorage.removeItem(`tafaha_backup_${studentId}_${examId}`); } catch { /* تجاهل */ }
 }
 async function saveExamProgress() {
   progressSaveTimer = null;
   if (!examRun || examRun.submitted || !examRun.sessionId || !db) return;
-  // الصور اللي تعدّي السقف بتتخطى هنا (buildProgressPayload) — الطالب
-  // بيصوّرها تاني بعد الرجوع لو الصورة ما اتحفظتش في الجلسة.
-  const payload = buildProgressPayload(examRun.answers || {}, examRun.answerImages || {});
+  backupAnswersLocal();
+  // v48: الصور اللي تعدّي السقف بتتخطى — والطالب بيتنبّه صراحة إن
+  // الصورة دي مش محفوظة على السيرفر بدل ما تضيع بصمت بعد التحديث
+  const payload = buildProgressPayloadDetailed(examRun.answers || {}, examRun.answerImages || {});
+  const dropped = new Set(payload.droppedImageQids);
+  examRun.droppedImageQids = dropped;
+  for (const q of examRun.questions || []) {
+    if (q.type !== "essay") continue;
+    const status = document.querySelector(`[data-essay-status="${q.id}"]`);
+    if (!status) continue;
+    if (dropped.has(q.id)) {
+      status.textContent = "⚠️ الصورة دي كبيرة ومش محفوظة على السيرفر — لو الصفحة اتحدثت هتضيع. امسحها وصوّر من مسافة أقرب.";
+      show(status);
+    } else if (status.textContent.includes("مش محفوظة على السيرفر")) {
+      status.textContent = "";
+      hide(status);
+    }
+  }
   try {
     await updateDoc(doc(db, "examSessions", examRun.sessionId), {
       answers: payload.answers,
@@ -3252,15 +3719,19 @@ async function saveExamProgress() {
       updatedAt: serverTimestamp()
     });
   } catch { /* تجاهل — الحفظ التدريجي مش شرط لاستمرار الامتحان */ }
+  saveExamCounters();
 }
-
-// v44: عدّاد لقطات الكاميرا بيتحفظ في الجلسة — حد الـ5 لقطات بيفضل
-// شغال حتى لو التبويب اتحدث ورجع (العدّاد في الذاكرة بس كان بيتصفّر).
-function savePickingCount() {
+// v48: عدّادات اللقطات لكل سؤال + مخالفات الخروج بتتحفظ في الجلسة
+// (كتابة منفصلة best-effort — لو قواعد Firestore لسه ما اتحدثتش
+// الرفض ما بيكسرش حفظ الإجابات نفسه)
+function saveExamCounters() {
   if (!examRun || !examRun.sessionId || !db) return;
   updateDoc(doc(db, "examSessions", examRun.sessionId), {
-    pickingCount: examRun.pickingCount || 0, updatedAt: serverTimestamp()
-  }).catch(() => { /* تجاهل — العدّاد في الذاكرة بيكفي للجلسة دي */ });
+    pickCounts: examRun.pickCounts || {},
+    violations: examRun.violations || 0,
+    hiddenTotalMs: examRun.hiddenTotalMs || 0,
+    updatedAt: serverTimestamp()
+  }).catch(() => { /* تجاهل */ });
 }
 
 // قراءة حالة الدخول التلقائي لامتحان: الفهرس + المحاولة المفهرسة + الجلسة،
@@ -3280,12 +3751,12 @@ async function fetchReentryState(studentId, examId) {
         if (s.exists()) attempt = { id: s.id, ...s.data() };
       } catch { /* قراءة المحاولة فشلت — القرار هيبقى blocked/error تحت */ }
     }
+    // v48: فهرس يتيم بيشاور على محاولة مش موجودة (اتحذفت يدويًا أو حذف
+    // امتحان جزئي) كان طريق مسدود برسالة «حدّث الصفحة» — دلوقتي بيتعامل
+    // كأنه مفيش محاولة، والطالب يقدر يبدأ والفهرس هيتكتب فوقه عند التسليم
+    const effectiveIdx = idx && attempt ? idx : null;
     const decision = decideAutoResume(sess, attempt, Date.now());
-    if (!idx && !sess) return { index: idx, attempt, session: sess, decision };
-    if (idx && !attempt) {
-      return { index: idx, attempt, session: sess, decision: { action: "blocked", reason: "error" } };
-    }
-    return { index: idx, attempt, session: sess, decision };
+    return { index: effectiveIdx, attempt, session: sess, decision };
   } catch {
     return { index: null, attempt: null, session: null, decision: { action: "blocked", reason: "error" } };
   }
@@ -3359,11 +3830,22 @@ let autoResumableExams = [];
 const autoResumeFailedExams = new Set();
 
 async function renderStudentExams() {
-  const [exams, attemptsSnap] = await Promise.all([
-    getExams(),
-    getDocs(query(collection(db, "attempts"), where("studentId", "==", session.studentId)))
-  ]);
-  const attempts = attemptsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+  // v48: المحاولات بالطالب نفسه (studentId) مش بالجهاز (uid) — دخول
+  // من جهاز تاني كان بيوري تقرير فاضي و«سلّمت» من غير نتيجة. لو
+  // الاستعلام اترفض من القواعد بنرجع لاستعلام الـuid القديم، والمحاولة
+  // المفهرسة بتتجاب بمستندها تحت كمان فالنتيجة تظهر في كل الأحوال.
+  const fetchAttempts = async () => {
+    try {
+      const snap = await getDocs(query(collection(db, "attempts"),
+        where("studentId", "==", session.studentId)));
+      return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    } catch {
+      const snap = await getDocs(query(collection(db, "attempts"),
+        where("uid", "==", currentUid())));
+      return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    }
+  };
+  const [exams, attempts] = await Promise.all([getExams(), fetchAttempts()]);
   const now = new Date();
   const mine = exams.filter(e => e.classId === session.classId && examVisibleToStudent(e, session.studentId));
 
@@ -3390,6 +3872,18 @@ async function renderStudentExams() {
   // بيدخل أول واحد فيها (الأقرب لانتهاء الوقت) من غير أي ضغطة.
   // لو الدخول التلقائي فشل قبل كده (شبكة مثلًا)، الزر اليدوي بيرجع
   // كبديل — شوف autoResumeFailedExams.
+  // v48: محاولة مفهرسة مش ظاهرة في القايمة (اتسلمت من جهاز تاني
+  // واستعلام studentId اترفض) — بتتجاب بمستندها عشان زر «عرض النتيجة»
+  // والدرجة يظهروا بدل شريحة «سلّمت الامتحان» بس
+  await Promise.all([...indexByExam.entries()].map(async ([examId, idx]) => {
+    if (!idx?.attemptId) return;
+    if (attempts.some(a => a.id === idx.attemptId)) return;
+    try {
+      const snap = await getDoc(doc(db, "attempts", idx.attemptId));
+      if (snap.exists()) attempts.push({ id: snap.id, ...snap.data() });
+    } catch { /* تجاهل */ }
+  }));
+
   const sessionByExam = new Map(); // examId -> { remainingMs } أو { expired: true } أو { reenter: true, remainingMs }
   autoResumableExams = [];
   await Promise.all(mine.map(async (e) => {
@@ -3499,6 +3993,7 @@ async function renderStudentReport(exams, attempts) {
     const examTotals = new Map();
     await Promise.all(weekExamIds.map(async (eid) => {
       const ex = (exams || []).find(x => x.id === eid);
+      if (!ex) return; // امتحان محذوف — برّه النسبة
       if (!studentReportTotalsCache.has(eid)) {
         const qs = await getQuestions(eid);
         studentReportTotalsCache.set(eid, qs.reduce((s, q) => s + q.marks, 0));
@@ -3514,7 +4009,7 @@ async function renderStudentReport(exams, attempts) {
     const list = report.exams.map(e => `
       <div class="list-item"><div class="item-main">
         <span class="item-title">${esc(e.title)}</span>
-        <div class="item-sub">${e.graded ? `${e.score}/${e.total} (${e.pct ?? "—"}%)` : "⏳ مستني التصحيح"}</div>
+        <div class="item-sub">${e.deleted ? "مش محسوب في النسبة" : e.graded ? `${e.score}/${e.total} (${e.pct ?? "—"}%)` : "⏳ مستني التصحيح"}</div>
       </div></div>`).join("");
     box.innerHTML = totalLine
       + (arrow ? `<div class="chart-wrap">${arrow}${caption ? `<p class="hint trend-caption">${esc(caption)}</p>` : ""}</div>` : "")
@@ -3525,9 +4020,19 @@ async function renderStudentReport(exams, attempts) {
 }
 
 async function renderStudentNotifications() {
-  const snap = await getDocs(query(collection(db, "notifications"),
-    where("uid", "==", currentUid()), where("target", "==", "student")));
-  const items = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+  // v48: الإشعارات بالطالب نفسه لو القواعد سمحت، وإلا بالـuid زي قبل
+  // كده — دخول من جهاز تاني ما يخفيش الإشعارات القديمة
+  let docs = [];
+  try {
+    const snap = await getDocs(query(collection(db, "notifications"),
+      where("studentId", "==", session.studentId), where("target", "==", "student")));
+    docs = snap.docs;
+  } catch {
+    const snap = await getDocs(query(collection(db, "notifications"),
+      where("uid", "==", currentUid()), where("target", "==", "student")));
+    docs = snap.docs;
+  }
+  const items = docs.map(d => ({ id: d.id, ...d.data() }))
     .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0))
     .slice(0, 30);
   $("studentNotifications").innerHTML = items.map(n => `
@@ -3563,7 +4068,9 @@ async function startExam(examId, opts = {}) {
       const s = await getDoc(doc(db, "attempts", idxAtStart.attemptId));
       if (s.exists()) indexedAttempt = { id: s.id, ...s.data() };
     } catch { showError("في مشكلة في الاتصال، حدّث الصفحة وحاول تاني."); return false; }
-    if (!indexedAttempt) { showError("في مشكلة في الاتصال، حدّث الصفحة وحاول تاني."); return false; }
+    // v48: فهرس يتيم (المحاولة مش موجودة) مش طريق مسدود — بيتعامل
+    // كأنه مفيش فهرس والطالب يبدأ، والفهرس هيتكتب فوقه عند التسليم
+    if (!indexedAttempt) idxAtStart = null;
   }
   // محاولة تانية لنفس الامتحان (من الـ uid): المحاولة المستبدَلة
   // (superseded) ما بتمنعش، والمحاولة المفهرسة نفسها (اللي بنستأنفها)
@@ -3588,6 +4095,16 @@ async function startExam(examId, opts = {}) {
   if (!examSnap.exists()) { showError("الامتحان مش موجود."); return false; }
   const exam = examSnap.data();
   if (!examVisibleToStudent(exam, session.studentId)) { showError("الامتحان ده مش متاح ليك."); return false; }
+  // v48: موعد البدء بيتمنع هنا كمان مش في قايمة العرض بس (إلا لو
+  // جلسة نشطة أصلًا — الطالب جوّه الامتحان وبيستكمل)
+  const examStartMs = exam.startAt ? (exam.startAt.toDate ? exam.startAt.toDate().getTime() : new Date(exam.startAt).getTime()) : null;
+  if (examStartMs && examStartMs > Date.now() && !opts.auto) {
+    const sessCheck = await getExamSession(session.studentId, examId).catch(() => null);
+    if (!sessCheck || sessCheck.status !== "active") {
+      showError("الامتحان ده لسه ما بدأش — يبدأ " + fmtDate(exam.startAt) + ".");
+      return false;
+    }
+  }
   const questions = await getQuestions(examId);
   if (questions.length === 0) { showError("الامتحان ده لسه مفيهوش أسئلة."); return false; }
 
@@ -3606,7 +4123,9 @@ async function startExam(examId, opts = {}) {
   let resumed = false;
   let savedAnswers = {};
   let savedImages = {};
-  let savedPickingCount = 0;
+  let savedPickCounts = {};
+  let savedViolations = 0;
+  let savedHiddenTotalMs = 0;
   let reentryCount = 0;
   let resumedFromAttemptId = null;
   let autoReentered = false;
@@ -3646,7 +4165,9 @@ async function startExam(examId, opts = {}) {
       resumedFromAttemptId = decision.oldAttemptId;
       savedAnswers = decision.savedAnswers;
       savedImages = decision.savedImages;
-      savedPickingCount = sess.pickingCount || 0;
+      savedPickCounts = normalizePickCounts(sess);
+      savedViolations = sess.violations || 0;
+      savedHiddenTotalMs = sess.hiddenTotalMs || 0;
     } else if (decision.action === "resume") {
       // استكمال: نفس الموعد النهائي من السيرفر — من غير وقت جديد،
       // ومن غير عدّ دخول جديد (ده استكمال جلسة، أو تحديث صفحة
@@ -3659,7 +4180,9 @@ async function startExam(examId, opts = {}) {
       resumedFromAttemptId = decision.oldAttemptId;
       savedAnswers = decision.savedAnswers;
       savedImages = decision.savedImages;
-      savedPickingCount = sess.pickingCount || 0;
+      savedPickCounts = normalizePickCounts(sess);
+      savedViolations = sess.violations || 0;
+      savedHiddenTotalMs = sess.hiddenTotalMs || 0;
     } else {
       // "none" (مفيش جلسة نشطة): الجلسة خلصت والمستر عمل إعادة محاولة،
       // أو أول دخول — أنشئ جلسة جديدة بوقت كامل
@@ -3676,18 +4199,26 @@ async function startExam(examId, opts = {}) {
     console.warn("تعذّر قراءة جلسة الامتحان — سيتم استخدام المؤقت المحلي", e);
   }
 
+  // v48: دمج النسخة الاحتياطية المحلية فوق إجابات الجلسة (ممكن تكون
+  // أحدث لو التبويب اتقتل قبل ما الحفظ يوصل السيرفر)
+  if (resumed) savedAnswers = { ...savedAnswers, ...readAnswersLocal(session.studentId, examId) };
+
   examRun = {
     examId, exam, questions,
     // v42: الإجابات المحفوظة في الجلسة بترجع هنا (استكمال/دخول تلقائي) —
     // ده اللي بيصلّح قيد v41 المعروف (التحديث كان بيرجع الوقت بس من غير إجابات).
     answers: savedAnswers,
     answerImages: savedImages,
-    violations: 0,
-    hiddenTotalMs: 0,
+    // v48: مخالفات الخروج والخروج التراكمي بيترجعوا من الجلسة —
+    // تحديث الصفحة ما بيصفّرش العدّاد ويلغي حد الـ60 ثانية
+    violations: savedViolations,
+    hiddenTotalMs: savedHiddenTotalMs,
     hiddenSince: null,
     pickingImage: false,
     pickingSince: 0,
-    pickingCount: savedPickingCount,
+    pickCounts: savedPickCounts,
+    pickingQid: null,
+    imageProcessing: null,
     pickingEndedWhileHidden: false,
     shieldWatchdogId: null,
     hideTimer: null,
@@ -3779,6 +4310,24 @@ function onVisibilityChange() {
     if (v.clearShield) {
       examRun.pickingImage = false;
       examRun.pickingEndedWhileHidden = false;
+      maybeSubmitAfterPicking();
+    }
+    // v48: رجعنا ظاهرين والتدفق لسه «شغال» — ممكن يكون المتصفح ما
+    // بعتش cancel عند الإلغاء والدرع هيفضل مرفوع 10 دقائق والخروج
+    // الحقيقي يعدي محمي. فحص بعد 2.5 ثانية: لو لسه الدرع مرفوع ومفيش
+    // صورة بتتعالج، اقفله.
+    if (v.scheduleShieldCheck) {
+      if (examRun.shieldCheckId) clearTimeout(examRun.shieldCheckId);
+      examRun.shieldCheckId = setTimeout(() => {
+        if (!examRun || examRun.submitted) return;
+        if (document.visibilityState !== "visible") return;
+        if (examRun.pickingImage && !examRun.imageProcessing) {
+          examRun.pickingImage = false;
+          examRun.pickingEndedWhileHidden = false;
+          if (examRun.shieldWatchdogId) { clearTimeout(examRun.shieldWatchdogId); examRun.shieldWatchdogId = null; }
+          maybeSubmitAfterPicking();
+        }
+      }, 2500);
     }
     // رجع للشاشة خلال المهلة — نلغي التسليم التلقائي والامتحان يكمل عادي،
     // بس مدة الخروج دي بتتجمع للمجموع التراكمي (من غير وقت الكاميرا —
@@ -3790,6 +4339,7 @@ function onVisibilityChange() {
         const acc = accumulateHidden(examRun.hiddenTotalMs, examRun.hiddenSince, Date.now());
         examRun.hiddenTotalMs = acc.totalMs;
         examRun.hiddenSince = null;
+        saveExamCounters();
         hide($("violationsWarn"));
         // v41: تجاوز 60 ثانية خروج متراكم (من غير وقت الكاميرا) = تسليم تلقائي
         if (acc.shouldSubmit) { submitExam(true, "cumulative-hidden"); return; }
@@ -3810,8 +4360,9 @@ function beginHiddenGrace() {
   // من onVisibilityChange قبل ما نوصل هنا.
   examRun.violations++;
   examRun.hiddenSince = Date.now();
+  saveExamCounters();
   const warn = $("violationsWarn");
-  warn.textContent = "خرجت من شاشة الامتحان — لو ما رجعتش خلال دقيقة هيتم التسليم تلقائيًا منعًا للغش.";
+  warn.textContent = "خرجت من شاشة الامتحان — لو ما رجعتش خلال دقيقة، أو مجموع خروجك عدّى 3 دقايق، هيتم التسليم تلقائيًا منعًا للغش.";
   show(warn);
   examRun.hideTimer = setTimeout(() => {
     if (!examRun || examRun.submitted) return;
@@ -3850,7 +4401,26 @@ function tickTimer() {
   const timerEl = $("examTimer");
   timerEl.textContent = `${mm}:${ss}`;
   timerEl.classList.toggle("low", totalSec <= 60);
-  if (remain <= 0) submitExam(true);
+  if (remain <= 0) {
+    // v48: الوقت خلص وهو في الكاميرا أو الصورة بتتعالج — ما نسلّمش
+    // قبل ما الصورة تتثبت فالمقالي يتحسب فاضي صفر بالغلط. التسليم
+    // بيحصل فور انتهاء التدفق (maybeSubmitAfterPicking)، وحارس الدرع
+    // (10 دقائق) بيمنع التعليق للأبد.
+    if (examRun.pickingImage || examRun.imageProcessing) {
+      examRun.submitWhenPickingDone = true;
+      return;
+    }
+    submitExam(true);
+  }
+}
+// v48: تسليم مؤجل لحد ما تدفق التصوير يخلص (انتهاء الوقت أثناء التصوير)
+function maybeSubmitAfterPicking() {
+  if (!examRun || examRun.submitted) return;
+  if (examRun.pickingImage || examRun.imageProcessing) return;
+  if (examRun.submitWhenPickingDone || Date.now() >= examRun.deadline) {
+    examRun.submitWhenPickingDone = false;
+    submitExam(true);
+  }
 }
 
 // v41: إعادة قراءة الجلسة من السيرفر كل 30 ثانية أثناء الامتحان —
@@ -3937,9 +4507,11 @@ function renderExamQuestions() {
     t.addEventListener("input", () => { examRun.answers[t.dataset.essay] = t.value; scheduleProgressSave(); }));
   $("examQuestions").querySelectorAll("[data-essay-img]").forEach(inp => {
     // v44: درع التصوير حالة مش وقت — من الضغطة على 📷 لحد ما الصورة
-    // تتأكد (أو الإلغاء يتأكد) والصفحة ترجع ظاهرة. بيغطي رحلة التصوير
-    // كلها مهما طالت (كاميرا بطيئة، إعادة تصوير، شاشة معاينة) — بحد
-    // أقصى 10 دقائق للّقطة، و5 لقطات للمحاولة (العدّاد بيتحفظ في الجلسة).
+    // تتأكد (أو الإلغاء يتأكد) والصفحة ترجع ظاهرة.
+    // v48: الحد بقى لقطات ناجحة لكل سؤال مقالي (مش 5 إجمالي بيتحسبوا
+    // بالضغطة) — الإلغاء والفشل وإعادة التصوير المهزوز ما بياكلوش منه
+    // إلا لما صورة تتثبت فعلًا.
+    const qid = inp.dataset.essayImg;
     const endPickingFlow = () => {
       if (!examRun) return;
       if (examRun.shieldWatchdogId) { clearTimeout(examRun.shieldWatchdogId); examRun.shieldWatchdogId = null; }
@@ -3947,29 +4519,41 @@ function renderExamQuestions() {
       // الصورة قبل ما التبويب يرجع ظاهر) — بنعلّم إن التدفق خلص، والدرع
       // بيتقفل لما الصفحة ترجع ظاهرة (onVisibilityChange) مش دلوقتي.
       examRun.pickingEndedWhileHidden = document.visibilityState === "hidden";
-      if (!examRun.pickingEndedWhileHidden) examRun.pickingImage = false;
+      if (!examRun.pickingEndedWhileHidden) {
+        examRun.pickingImage = false;
+        maybeSubmitAfterPicking();
+      }
     };
-    inp.addEventListener("click", (e) => {
+    inp.addEventListener("click", async (e) => {
       if (!examRun) return;
-      // v41: حد أقصى 5 مرات تصوير/اختيار صورة في المحاولة الواحدة —
-      // بعدها ما فيش فترة سماح كاميرا (أي خروج بعد كده بيتعامل كمخالفة عادية).
-      if (!canPickCamera(examRun.pickingCount)) {
+      if (inp.dataset.bypassSave === "1") { inp.dataset.bypassSave = ""; return; }
+      if (!canPickForQuestion(examRun.pickCounts?.[qid])) {
         e.preventDefault();
-        alert(`وصلت للحد الأقصى لعدد مرات التصوير (${MAX_CAMERA_PICKS}) في المحاولة دي — اكتب باقي الإجابات نص.`);
+        alert(`وصلت للحد الأقصى لصور السؤال ده (${MAX_PICKS_PER_QUESTION} صور ناجحة) — امسح الصورة الحالية لو عايز تصوّر غيرها، أو اكتب الإجابة نص.`);
         return;
       }
-      examRun.pickingCount++;
+      // v48: استنى حفظ الإجابات على السيرفر قبل فتح الكاميرا (بمهلة
+      // قصيرة عشان فتح منتقي الملفات يفضل جوّه إيماءة المستخدم) —
+      // الكاميرا ممكن تقتل التبويب والإجابات لازم تكون وصلت.
+      e.preventDefault();
       examRun.pickingImage = true; examRun.pickingSince = Date.now();
+      examRun.pickingQid = qid;
       examRun.pickingEndedWhileHidden = false;
-      // v44: احفظ كل اللي اتكتب لحد دلوقتي فورًا — الكاميرا ممكن تقتل
-      // التبويب ويرجع يتحدث، والإجابات لازم تكون على السيرفر قبل الرحلة.
-      saveExamProgress();
-      savePickingCount();
       scheduleShieldWatchdog();
+      backupAnswersLocal();
+      try {
+        await Promise.race([
+          saveExamProgress(),
+          new Promise(r => setTimeout(r, 700))
+        ]);
+      } catch { /* الحفظ best-effort — الكاميرا تفتح برضه */ }
+      if (!examRun || examRun.submitted) return;
+      inp.dataset.bypassSave = "1";
+      inp.click();
     });
     inp.addEventListener("change", () => {
       // الصورة بتتأكد في handleEssayImage (غير متزامن) — الدرع بيفضل
-      // لحد ما الصورة تتثبت أو تفشل، مش 3 ثواني بعد change.
+      // لحد ما الصورة تتثبت أو تفشل
       handleEssayImage(inp, endPickingFlow);
     });
     inp.addEventListener("cancel", endPickingFlow);
@@ -3990,12 +4574,32 @@ function renderExamQuestions() {
       document.querySelectorAll(`[data-essay-img="${qid}"]`).forEach(i => { i.value = ""; });
     });
   });
-  window.addEventListener("focus", () => {
-    document.body.classList.remove("exam-blur");
-  });
-  window.addEventListener("blur", () => {
-    if (examRun && !examRun.submitted) document.body.classList.add("exam-blur");
-  });
+  // v48: مستمعات التركيز بتتضاف مرة واحدة بس (كانت بتتراكم مع كل دخول)
+  if (!window.__tafahaFocusBound) {
+    window.__tafahaFocusBound = true;
+    window.addEventListener("focus", () => {
+      document.body.classList.remove("exam-blur");
+    });
+    window.addEventListener("blur", () => {
+      if (examRun && !examRun.submitted) document.body.classList.add("exam-blur");
+    });
+  }
+}
+
+// v48: ضغط صورة المقالي بسلّم تخفيض لحد هدف ESSAY_IMAGE_TARGET_MAX —
+// صورة معقدة ما تفضلش فوق السقف وتمنع التسليم نهائيًا بعد انتهاء الوقت
+function compressEssayImage(img) {
+  let out = "";
+  for (const [maxW, quality] of ESSAY_IMAGE_LADDER) {
+    const scale = Math.min(1, maxW / img.width);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+    out = canvas.toDataURL("image/jpeg", quality);
+    if (out.length <= ESSAY_IMAGE_TARGET_MAX) break;
+  }
+  return out;
 }
 
 function handleEssayImage(inp, onDone) {
@@ -4005,43 +4609,56 @@ function handleEssayImage(inp, onDone) {
   const status = document.querySelector(`[data-essay-status="${qid}"]`);
   const delBtn = document.querySelector(`[data-essay-del="${qid}"]`);
   const prev = document.querySelector(`[data-essay-preview="${qid}"]`);
-  // v41 (W5): مؤشر تجهيز لحد ما الصورة تتفك وتتصغّر
   if (status) { status.textContent = "جاري تجهيز الصورة…"; show(status); }
-  const fail = (msg) => {
+  // v48: علم معالجة — التسليم عند انتهاء الوقت بيستنى الصورة تتثبت،
+  // ومهلة 30 ثانية عشان فك تشفير معلّق (HEIC مثلًا) ما يعلّقش الدرع
+  let settled = false;
+  const finish = (fn) => {
+    if (settled) return;
+    settled = true;
+    if (examRun) examRun.imageProcessing = null;
+    fn();
+    onDone?.();
+  };
+  if (examRun) {
+    examRun.imageProcessing = new Promise((resolve) => {
+      setTimeout(() => {
+        finish(() => {
+          if (status) { status.textContent = "الصورة ما اتقرتش — جرّب تصوّر تاني."; show(status); }
+          inp.value = "";
+        });
+        resolve();
+      }, 30000);
+    });
+  }
+  const fail = (msg) => finish(() => {
     if (status) { status.textContent = msg; show(status); }
     inp.value = "";
-    onDone?.(); // v44: درع التصوير بيتقفل حتى لو الصورة فشلت
-  };
+  });
   const reader = new FileReader();
   reader.onerror = () => fail("الصورة ما اتقرتش — جرّب تاني.");
   reader.onload = () => {
     const img = new Image();
-    img.onerror = () => fail("الصورة ما اتقرتش — جرّب تاني.");
-    img.onload = () => {
-      // التصغير عند الالتقاط زي ما هو: أقصى عرض 1000px وجودة 0.7
-      const maxW = 800;
-      const scale = Math.min(1, maxW / img.width);
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.round(img.width * scale);
-      canvas.height = Math.round(img.height * scale);
-      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
-      const dataUrl = canvas.toDataURL("image/jpeg", 0.7);
-      if (Object.entries(examRun.answerImages || {}).reduce((s, kv) => kv[0] === qid ? s : s + String(kv[1] || "").length, 0) + dataUrl.length > 850000) { fail("الصور وصلت للحد الأقصى — امسح صورة قديمة الأول أو صوّر ورقتين مع بعض."); return; }
+    img.onerror = () => fail("الصورة ما اتقرتش — جرّب تاني (لو الصورة HEIC صوّر بالكاميرا على طول).");
+    img.onload = () => finish(() => {
+      if (!examRun) return;
+      const dataUrl = compressEssayImage(img);
+      // v52 (المستر): تنبيه لما مجموع الصور يعدّي سقف 850 ألف حرف
+      if (Object.entries(examRun.answerImages || {}).reduce((s, kv) => kv[0] === qid ? s : s + String(kv[1] || "").length, 0) + dataUrl.length > 850000) {
+        if (status) { status.textContent = "الصور وصلت للحد الأقصى — امسح صورة قديمة الأول أو صوّر ورقتين مع بعض."; show(status); }
+        inp.value = "";
+        return;
+      }
       examRun.answerImages[qid] = dataUrl;
-      scheduleProgressSave(); // v42: حفظ تدريجي للصورة في الجلسة (لو دخلت تحت السقف)
+      // v48: اللقطة بتتحسب ناجحة بس لما الصورة تتثبت فعلًا
+      examRun.pickCounts = examRun.pickCounts || {};
+      examRun.pickCounts[qid] = (examRun.pickCounts[qid] || 0) + 1;
+      saveExamCounters();
+      scheduleProgressSave();
       if (prev) { prev.src = dataUrl; show(prev); }
       if (delBtn) show(delBtn);
-      // v41 (W5): لو الصورة لسه كبيرة بعد التصغير، بنسيبها محفوظة بس
-      // بننبّه الطالب وبنورّيه زر المسح — عشان ما يفضلش عالق من غير مخرج
-      // لما التسليم يتسدّ (السقف الكلي عند التسليم زي ما هو: 850000).
-      if (isEssayPhotoTooBig(dataUrl.length)) {
-        if (status) { status.textContent = "⚠️ الصورة كبيرة أوي — امسحها وصوّر من مسافة أقرب أو قلل عدد الصور."; show(status); }
-      } else if (status) {
-        status.textContent = "";
-        hide(status);
-      }
-      onDone?.(); // v44: الصورة اتثبتت — درع التصوير بيتقفل
-    };
+      if (status) { status.textContent = ""; hide(status); }
+    });
     img.src = reader.result;
   };
   reader.readAsDataURL(file);
@@ -4233,6 +4850,8 @@ function solveEquation() {
 function stopExamRun() {
   if (examRun?.timerId) clearInterval(examRun.timerId);
   if (examRun?.hideTimer) clearTimeout(examRun.hideTimer);
+  if (examRun?.shieldWatchdogId) clearTimeout(examRun.shieldWatchdogId);
+  if (examRun?.shieldCheckId) clearTimeout(examRun.shieldCheckId);
   if (progressSaveTimer) { clearTimeout(progressSaveTimer); progressSaveTimer = null; }
   stopSessionRefresh();
   // v41: الجلسة بتتعلّم «مكتملة» بس لو الامتحان اتسلّم فعلًا —
@@ -4258,9 +4877,32 @@ function stopExamRun() {
   if (presenceTimer) writePresence("online");
 }
 
+// v48: إعادة ضغط صورة موجودة بسلّم المقالي (لإنقاذ تسليم متعثر)
+function recompressDataUrl(dataUrl) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => { try { resolve(compressEssayImage(img)); } catch (e) { reject(e); } };
+    img.onerror = reject;
+    img.src = dataUrl;
+  });
+}
+
 async function submitExam(auto, reason) {
   if (!examRun || examRun.submitted) return;
-  if (!auto && !confirm("متأكد إنك عايز تسلّم الامتحان؟ مش هتقدر تدخله تاني.")) return;
+  if (!auto) {
+    // v48: تأكيد بيوري عدد الأسئلة اللي ما اتجاوبتش
+    const missing = unansweredCount(examRun.questions || [], examRun.answers || {}, examRun.answerImages || {});
+    const msg = missing > 0
+      ? `لسه فيه ${missing} سؤال ما جاوبتش عليهم. متأكد إنك عايز تسلّم الامتحان؟ مش هتقدر تدخله تاني.`
+      : "متأكد إنك عايز تسلّم الامتحان؟ مش هتقدر تدخله تاني.";
+    if (!confirm(msg)) return;
+  }
+  // v48: صورة لسه بتتعالج — استناها تتثبت (بمهلة) قبل التسليم عشان
+  // المقالي ما يتحسبش فاضي صفر
+  if (examRun.imageProcessing) {
+    await Promise.race([examRun.imageProcessing, new Promise(r => setTimeout(r, 5000))]);
+    if (!examRun || examRun.submitted) return;
+  }
   examRun.submitted = true;
   if (examRun.hideTimer) { clearTimeout(examRun.hideTimer); examRun.hideTimer = null; }
   // v42: التسليم التلقائي (فقدان تركيز/مهلة/انتهاء وقت) بيتعلم autoSubmitted
@@ -4289,11 +4931,22 @@ async function submitExam(auto, reason) {
 
   let attemptId = null; // بيتملى بعد ما مستند المحاولة يتعمل فعلًا في Firestore
   try {
-    const answerImages = examRun.answerImages || {};
+    let answerImages = examRun.answerImages || {};
     if (JSON.stringify(answerImages).length > 850000) {
-      examRun.submitted = false;
-      showError("صور الحل كبيرة أوي. صوّر من مسافة أقرب أو قلل عدد الصور وحاول تاني.");
-      return;
+      // v48: إعادة ضغط أقوى لكل الصور بدل رفض التسليم نهائيًا (كان
+      // بيعلّق الطالب بعد انتهاء الوقت من غير مخرج)
+      const recompressed = {};
+      for (const [qid, url] of Object.entries(answerImages)) {
+        recompressed[qid] = await recompressDataUrl(url).catch(() => url);
+      }
+      if (JSON.stringify(recompressed).length <= 850000) {
+        answerImages = recompressed;
+        examRun.answerImages = recompressed;
+      } else {
+        examRun.submitted = false;
+        showSubmitErrorThrottled("صور الحل كبيرة أوي حتى بعد الضغط — امسح صورة سؤال وصوّرها من مسافة أقرب، أو اكتب الإجابة نص، وحاول تاني. إجاباتك محفوظة.");
+        return;
+      }
     }
     // v43 — شفاء ذاتي أخير قبل التسليم: أكّد ربط الـuid (ممكن يكون
     // اتغير بعد بدء الامتحان — متصفح جديد / مسح بيانات). لو الربط
@@ -4380,9 +5033,16 @@ async function submitExam(auto, reason) {
       return;
     }
     if (!examNow || examNow.status !== "published") {
+      // v48: الامتحان اتقفل وهو جوّه — المؤقت بيفضل شغال (ما بيقفش
+      // ويعلّقه)، وإجاباته محفوظة تدريجيًا، ويقدر يخرج لصفحته من غير
+      // تسليم بدل ما يفضل محبوس في الشاشة. لو المستر نشره تاني يقدر
+      // يسلّم اللي حلّه.
       examRun.submitted = false;
-      if (examRun.timerId) { clearInterval(examRun.timerId); examRun.timerId = null; }
-      showError("الامتحان اتقفل من المستر ومش هينفع يتسلم دلوقتي — لو نشره تاني دوس «تسليم الامتحان».");
+      backupAnswersLocal();
+      saveExamProgress();
+      showError("الامتحان اتقفل من المستر ومش هينفع يتسلم دلوقتي — إجاباتك محفوظة. لو نشره تاني دوس «تسليم الامتحان»، أو ارجع لصفحتك من زر الخروج فوق.");
+      const exitBtn = $("examExitBtn");
+      if (exitBtn) show(exitBtn);
       return;
     }
     // جلسة الامتحان: لازم تكون نشطة، إلا لو المستر عمل «إعادة المحاولة»
@@ -4450,6 +5110,7 @@ async function submitExam(auto, reason) {
       submittedAt: serverTimestamp()
     });
     attemptId = ref.id;
+    clearAnswersLocal(session.studentId, examId);
 
     // فهرس المحاولات: تسجيل إن الطالب ده سلّم الامتحان ده (مربوط بالطالب مش بالمتصفح)
     // مهم من v28: قواعد Firestore v5 بتمنع أي محاولة جديدة لو الفهرس موجود، فكتابة الفهرس
@@ -4533,7 +5194,7 @@ async function submitExam(auto, reason) {
     if (allEssaysGraded && !gradingFailed) {
       try {
         await addDoc(collection(db, "notifyQueue"), {
-          type: "grade", studentId: session.studentId,
+          type: "grade", examId, studentId: session.studentId,
           examTitle: exam.title, finalScore, totalMarks,
           sent: false, createdAt: serverTimestamp()
         });
