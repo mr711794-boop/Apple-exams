@@ -540,3 +540,199 @@ body::before{
   opacity:.55;mix-blend-mode:normal;
   filter:drop-shadow(0 0 18px rgba(255,255,255,.45)) saturate(1.15);
 }
+
+/* =====================================================================
+   v56 — ثيم «الشريط» النهائي — آخر بلوك في style.css، بيلغي v54 و v55
+   (البلوكات القديمة سايبها زي ما هي؛ اللي بعدهم بيكسب).
+   خلفية حمرا، شريط علوي غامق واللوجو محفور في طرفه، تبويبات بخط أصفر،
+   وكل الأزرار أخضر أو أصفر بس: أخضر للفعل الأساسي، أصفر للثانوي والمدمّر.
+   الاختيار في الامتحان أصفر بحد غامق (مش أخضر)، والأخضر محجوز للإجابة الصح.
+   ===================================================================== */
+:root{
+  --bg:#9A1717;
+  --bg-soft:#FFFCF4;
+  --card:#FFFCF4;
+  --card-border:#E9DCC6;
+  --text:#231714;
+  --muted:#5E4A43;
+  --apple-red:#B01E1E;
+  --apple-red-dark:#7A0F12;
+  --apple-red-deep:#5E0A0C;
+  --gold:#8A5E00;
+  --leaf-green:#157A33;
+  --leaf-green-dark:#0F5A25;
+  --btn-green:#157A33;
+  --btn-green-dark:#0F5A25;
+  --btn-yellow:#FFD21F;
+  --btn-yellow-dark:#E0B400;
+  --ink-on-yellow:#231A00;
+  --paper:#FFFCF4;
+}
+
+/* ---------- الخلفية ---------- */
+html{ background:#9A1717; }
+body{
+  background:linear-gradient(180deg,#B01E1E 0%, #A51A1A 30%, #8C1313 100%) fixed;
+  color:var(--text);
+}
+/* اللوجو: علامة كبيرة واحدة في النص العلوي، بتختفي بنعومة تحت أول كارت */
+body::before{
+  content:"";
+  position:fixed; inset:0; z-index:0; pointer-events:none;
+  background:url('logo.jpg') center 108px / min(92vw,360px) auto no-repeat;
+  filter:grayscale(1) brightness(1.45);
+  mix-blend-mode:screen;
+  opacity:.20;
+  -webkit-mask-image:radial-gradient(circle at 50% 34%, #000 0 34%, transparent 62%);
+  mask-image:radial-gradient(circle at 50% 34%, #000 0 34%, transparent 62%);
+}
+.container{ position:relative; z-index:1; }
+
+/* ---------- الشريط العلوي ---------- */
+.topbar{
+  overflow:hidden;
+  background:#6E0C0C;
+  border-bottom:3px solid var(--btn-yellow);
+  box-shadow:0 6px 18px rgba(0,0,0,.30);
+}
+.topbar::after{
+  content:"";
+  position:absolute; inset:0; z-index:0; pointer-events:none;
+  background:url('logo-watermark.png') left -58px top -26px / 178px auto no-repeat;
+  filter:brightness(0) invert(1);
+  opacity:.30;
+}
+.brand-text strong{ color:#FFF6E4; }
+.brand-text span{ color:#FFE9A8; }
+.who-label{ color:var(--btn-yellow); }
+.brand-logo{ border-color:var(--btn-yellow); }
+.topbar-inner{ position:relative; z-index:1; flex-wrap:wrap; row-gap:6px; padding:12px 12px; min-height:96px; }
+.brand{ gap:8px; }
+.brand-logo{ width:42px; height:42px; }
+.brand-text strong{ font-size:.95rem; }
+.brand-text span{ font-size:.72rem; }
+.who-label{ font-size:.78rem; }
+.topbar .btn-ghost{
+  padding:4px 10px; font-size:.8rem;
+  background:#FFEFA8; border:2px solid var(--btn-yellow-dark); color:#3A2A00; font-weight:700;
+}
+
+/* ---------- التبويبات: سطر بخط أصفر ---------- */
+.tabs{
+  border-bottom:2px solid rgba(255,210,31,.35);
+  padding-bottom:0;
+}
+.tab{
+  background:transparent; border:none; border-bottom:3px solid transparent;
+  color:#FFEDB8; font-weight:700; border-radius:0; padding:8px 12px;
+}
+.tab.active{
+  background:transparent; color:var(--btn-yellow); border-bottom-color:var(--btn-yellow);
+}
+.badge{ background:var(--btn-yellow); color:#3A1200; }
+
+/* ---------- الأزرار ---------- */
+.btn{ background:var(--btn-yellow); color:var(--ink-on-yellow); font-weight:700; border-radius:12px; }
+.btn-primary{ background:linear-gradient(180deg,#17742F,var(--btn-green)); color:#fff; }
+.btn-green{ background:linear-gradient(180deg,#17742F,var(--btn-green)); color:#fff; }
+.btn-ghost{ background:#FFEFA8; border:2px solid var(--btn-yellow-dark); color:#3A2A00; font-weight:700; }
+.btn-danger{
+  background:
+    repeating-linear-gradient(135deg, rgba(0,0,0,.20) 0 6px, rgba(0,0,0,0) 6px 12px),
+    var(--btn-yellow);
+  color:#2A1200; border:2px solid #2A1200;
+}
+
+/* ---------- الكروت ---------- */
+.card{ color:var(--text); box-shadow:0 6px 22px rgba(0,0,0,.22); }
+.card h3, .card h2{ color:var(--apple-red-dark); }
+.list-item{ color:var(--text); }
+.alert{ color:var(--text); }
+
+/* ---------- الاختيارات في الامتحان ---------- */
+.choice{
+  background:#FFE98A;
+  border:2px solid var(--btn-yellow-dark);
+  border-inline-start:8px solid var(--btn-yellow-dark);
+  color:var(--ink-on-yellow);
+  font-weight:600;
+  border-radius:10px;
+}
+.choice input[type="radio"]{ accent-color:#231A00; }
+.choice.selected{
+  background:var(--btn-yellow);
+  border:3px solid #231A00;
+  border-inline-start:10px solid #231A00;
+  color:var(--ink-on-yellow);
+  font-weight:800;
+  padding:10px 12px;
+}
+.choice.selected input[type="radio"]{ accent-color:#231A00; }
+
+/* ---------- صح / غلط ---------- */
+.mark-ok, .mark-bad, .mark-pending{
+  display:inline-block; margin-top:6px; padding:6px 14px; border-radius:999px;
+  font-weight:800; font-size:.95rem;
+}
+.mark-ok{ background:var(--btn-green); color:#fff; }
+.mark-bad{
+  background:
+    repeating-linear-gradient(135deg, rgba(0,0,0,.22) 0 6px, rgba(0,0,0,0) 6px 12px),
+    var(--btn-yellow);
+  color:#2A1200; border:2px solid #2A1200;
+}
+.mark-pending{ background:#FFF0C2; color:#6B4A00; border:2px dashed #C9A227; }
+
+/* ---------- الباقي ---------- */
+.footer{ color:#FFE9A8; }
+.version-stamp{ color:var(--btn-yellow); }
+.login-hero h1{ color:#FFF6E4; }
+.login-hero p{ color:#FFE9A8; }
+.hero-logo{ border-color:var(--btn-yellow); }
+.container > p, .container > .hint{ color:#FFE9A8; }
+input:focus, select:focus, textarea:focus{ border-color:var(--btn-yellow-dark); }
+.timer{ color:var(--leaf-green-dark); }
+.calc-toggle{ background:var(--btn-green); border:2px solid var(--btn-yellow); }
+
+/* ---------- أزرار مش في الكروت: الآلة الحاسبة (وضعها) وزر إغلاق التكبير ---------- */
+.calc-mode button{
+  background:#FFEFA8; color:#3A2A00; border:2px solid var(--btn-yellow-dark); font-weight:700;
+}
+.calc-mode button.on{
+  background:linear-gradient(180deg,#17742F,var(--btn-green)); color:#fff; border-color:var(--btn-green-dark);
+}
+.img-zoom-close{ background:var(--btn-yellow); color:#231A00; font-weight:800; }
+/* v56 — طباعة الامتحان: قسم مخفي على الشاشة، وفي الطباعة هو بس اللي يظهر
+   بخلفية بيضاء ونص أسود توفيرًا للحبر، مع لمسة لون بسيطة. */
+.print-area{display:none}
+@media print{
+  @page{size:A4;margin:14mm 12mm}
+  body{background:#fff !important}
+  body::before{display:none !important}
+  body > *:not(.print-area){display:none !important}
+  .print-area{display:block !important;color:#000;background:#fff;font-size:15px;line-height:1.7}
+  .print-header{text-align:center;border-bottom:3px solid #b91c1c;padding-bottom:10px;margin-bottom:16px}
+  .print-brand{font-size:19px;font-weight:800;color:#b91c1c}
+  .print-title{font-size:17px;font-weight:700;margin-top:4px}
+  .print-meta{font-size:13px;color:#333;margin-top:4px}
+  .print-q{break-inside:avoid;border:1px solid #ccc;border-radius:8px;padding:10px 12px;margin-bottom:12px}
+  .print-q-head{font-weight:700}
+  .print-marks{color:#555;font-weight:400;font-size:13px}
+  .print-q-img{display:block;max-width:100%;max-height:120mm;margin:8px auto;break-inside:avoid}
+  .print-opt{padding:3px 8px;margin:2px 0}
+  .print-opt-correct{background:#e6f4ea;border:1.5px solid #1e7d32;border-radius:6px;font-weight:700;
+    -webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .print-mark{margin-top:6px;font-weight:700}
+  .print-essay-ans{margin-top:6px;white-space:pre-wrap}
+  .print-comment{margin-top:4px;color:#333}
+  .print-essay-lines span{display:block;border-bottom:1px dotted #999;height:34px}
+  .print-footer{text-align:center;color:#b91c1c;font-weight:700;margin-top:14px}
+}
+@media print{
+  .print-logo{display:block;height:30mm;width:auto;margin:0 auto 4px;
+    -webkit-print-color-adjust:exact;print-color-adjust:exact}
+}
+@media print{
+  html{background:#fff !important}
+  body{background:#fff !important;background-image:none !important;min-height:auto !important}
+}

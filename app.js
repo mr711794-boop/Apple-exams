@@ -1468,6 +1468,8 @@ function bindEvents() {
     cancelAutoReentry();
     enterStudent();
   });
+  $("printQuestionsBtn").addEventListener("click", () => printExam(false));
+  $("printAnswersBtn").addEventListener("click", () => printExam(true));
   $("toggleDetailedBtn").addEventListener("click", () => {
     const box = $("detailedReview");
     if (!box) return;
@@ -5331,7 +5333,80 @@ async function showResult(attemptId) {
   const toggleBtn = $("toggleDetailedBtn");
   toggleBtn.textContent = "عرض الإجابات التفصيلية 🍎";
   toggleBtn.classList.toggle("hidden", !showDetailed);
+  // v56: الطباعة بعد النتيجة النهائية بس (المستر طلبها صراحة 2026-12-12)
+  lastResultPrint = isFinal ? { exam, questions, attempt, totalMarks, scoreVal } : null;
+  $("printQuestionsBtn").classList.toggle("hidden", !isFinal);
+  $("printAnswersBtn").classList.toggle("hidden", !isFinal);
   showScreen("resultScreen");
+}
+
+
+// ---------------- v56: طباعة الامتحان بعد النتيجة ----------------
+// بيانات آخر نتيجة نهائية معروضة — زرارين الطباعة بيشتغلوا منها.
+let lastResultPrint = null;
+
+async function printExam(withAnswers) {
+  if (!lastResultPrint) return;
+  const { exam, questions, attempt, totalMarks, scoreVal } = lastResultPrint;
+  const letters = ["أ", "ب", "ج", "د"];
+  let keyMap = {};
+  if (withAnswers) {
+    try { keyMap = await getAnswerKey(attempt.examId); }
+    catch {
+      alert("مش قادر أجيب الإجابات الصحيحة دلوقتي — اتأكد من النت وحاول تاني.");
+      return;
+    }
+  }
+  const studentName = session?.name || attempt.studentName || "";
+  const dateTxt = new Date().toLocaleDateString("ar-EG", { year: "numeric", month: "long", day: "numeric" });
+  const items = questions.map((q, i) => {
+    const ans = attempt.answers?.[q.id];
+    const head = `<div class="print-q-head">س${i + 1}${q.type === "essay" ? " (مقالي)" : ""}: ${esc(q.text)} <span class="print-marks">(${q.marks} ${q.marks === 1 ? "درجة" : "درجات"})</span></div>`;
+    const img = q.imageUrl ? `<img class="print-q-img" src="${esc(q.imageUrl)}" alt="صورة السؤال">` : "";
+    if (q.type === "mcq") {
+      const correct = keyMap[q.id] ?? q.correctIndex;
+      const opts = (q.options || []).map((o, j) => {
+        const isCorrect = withAnswers && j === correct;
+        const isMine = withAnswers && j === ans;
+        return `<div class="print-opt${isCorrect ? " print-opt-correct" : ""}">${letters[j]}) ${esc(o)}${isCorrect ? " ✅ الإجابة الصحيحة" : ""}${isMine && !isCorrect ? " ← إجابتك ❌" : isMine ? " ← إجابتك" : ""}</div>`;
+      }).join("");
+      const ok = attempt.mcqCorrect?.[q.id];
+      const mark = withAnswers && ok !== undefined
+        ? `<div class="print-mark">${ok ? "✅ صح" : "❌ غلط"} — ${ok ? q.marks : 0} من ${q.marks}</div>` : "";
+      return `<div class="print-q">${head}${img}${opts}${mark}</div>`;
+    }
+    // مقالي
+    let body = "";
+    if (withAnswers) {
+      const grade = attempt.essayGrades?.[q.id];
+      body = `<div class="print-essay-ans"><strong>إجابتك:</strong> ${esc(ans || "(من غير إجابة نصية)")}</div>`
+        + (attempt.answerImages?.[q.id] ? `<img class="print-q-img" src="${esc(attempt.answerImages[q.id])}" alt="صورة حلك">` : "")
+        + (grade !== undefined ? `<div class="print-mark">الدرجة: ${grade} من ${q.marks}</div>` : "")
+        + (attempt.essayComments?.[q.id] ? `<div class="print-comment">تعليق المستر 🍎: ${esc(attempt.essayComments[q.id])}</div>` : "");
+      const solImg = validSolutionImage(q.solutionImage);
+      if (solImg) body += `<div><strong>🍎 صورة حل السؤال</strong></div><img class="print-q-img" src="${esc(solImg)}" alt="صورة حل السؤال">`;
+    } else {
+      body = `<div class="print-essay-lines"><span></span><span></span><span></span><span></span></div>`;
+    }
+    return `<div class="print-q">${head}${img}${body}</div>`;
+  }).join("");
+  const solImgs = withAnswers ? validSolutionImages(exam.solutionImages) : [];
+  const solHtml = !solImgs.length ? "" :
+    `<div class="print-q"><div class="print-q-head">🍎 صور حل الامتحان</div>${solImgs.map(src => `<img class="print-q-img" src="${esc(src)}" alt="صورة من حل الامتحان">`).join("")}</div>`;
+  $("printArea").innerHTML = `
+    <div class="print-header">
+      <img class="print-logo" src="logo-watermark.png" alt="شعار MR التفاحة">
+      <div class="print-brand">منصة امتحانات مستر محمد رمضان — مستر فيزيا</div>
+      <div class="print-title">${esc(exam.title || "الامتحان")}${withAnswers ? " — بالإجابات الصحيحة" : ""}</div>
+      <div class="print-meta">الطالب: ${esc(studentName)}${session?.code ? " — كود: " + esc(session.code) : ""} &nbsp;|&nbsp; التاريخ: ${dateTxt}${withAnswers ? ` &nbsp;|&nbsp; الدرجة: ${scoreVal} / ${totalMarks}` : ""}</div>
+    </div>
+    ${items}${solHtml}
+    <div class="print-footer">الفيزيا محتاجة فنان 🍎</div>`;
+  document.body.classList.add("printing");
+  const cleanup = () => { document.body.classList.remove("printing"); window.removeEventListener("afterprint", cleanup); };
+  window.addEventListener("afterprint", cleanup);
+  setTimeout(cleanup, 60000);
+  window.print();
 }
 
 // ---------------- بدء التشغيل ----------------
