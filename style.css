@@ -277,15 +277,19 @@ textarea { resize: vertical; }
   inset: 0;
   z-index: 200;
   background: rgba(10, 8, 6, 0.94);
-  overflow-y: auto;
+  overflow: auto;
   -webkit-overflow-scrolling: touch;
   padding: 56px 8px 24px;
   box-sizing: border-box;
   cursor: zoom-out;
+  touch-action: pan-x pan-y pinch-zoom;
 }
 .img-zoom-overlay img {
   display: block;
-  width: 100%;
+  width: 220%;
+  max-width: none;
+  touch-action: pan-x pan-y pinch-zoom;
+  cursor: zoom-in;
   height: auto;
   border-radius: 8px;
   background: #fff;
@@ -749,3 +753,6 @@ input:focus, select:focus, textarea:focus{ border-color:var(--btn-yellow-dark); 
   }
   .print-header,.print-q,.print-footer{position:relative;z-index:1}
 }
+
+/* v63: تكبير حقيقي لصورة السؤال */
+.img-zoom-overlay img.zoom-fit { width: 100%; cursor: zoom-in; }

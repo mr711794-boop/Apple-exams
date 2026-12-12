@@ -787,7 +787,7 @@ export function buildArrowChartSVG(points) {
     const title = c.label.length > 18 ? c.label.slice(0, 17) + "…" : c.label;
     const labelX = Math.min(Math.max(c.cx, 58), W - 58); // عنوان طويل عند أول/آخر نقطة ما يطلعش برّه الرسم
     return `<circle cx="${c.cx}" cy="${c.cy}" r="5" fill="${band}" stroke="#fffaf0" stroke-width="2"/>`
-      + `<text x="${c.cx}" y="${c.cy - 12}" text-anchor="middle" font-size="13" font-weight="bold" fill="${band}">${c.pct}%</text>`
+      + `<text x="${c.cx}" y="${c.cy - 12}" text-anchor="middle" font-size="13" font-weight="bold" fill="${band}" direction="ltr">${c.pct}%</text>`
       + `<text x="${labelX}" y="${baseY + 20}" text-anchor="middle" font-size="11" fill="#23202a">${escSvg(title)}</text>`;
   }).join("");
   return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="سهم اتجاه المستوى">${grid}<path d="${pathD}" fill="none" stroke="${color}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>${head}${dots}</svg>`;
@@ -971,6 +971,31 @@ export function studentExamList(exams, attempts, classId, studentId) {
     const allowed = e.allowedStudentIds;
     return !Array.isArray(allowed) || allowed.length === 0 || allowed.includes(studentId);
   });
+}
+// v61: اكتمال تصحيح الاختياري — خريطة صح/غلط لازم تغطي كل سؤال
+// اختياري بقيمة boolean. الخريطة الفاضية {} كانت بتعدي كأنها موجودة
+// (truthy) فزرار «إعادة حساب الدرجة» ما كانش بيظهر، وشاشة النتيجة
+// كانت تعتبر الدرجة نهائية وأسئلة الاختيارات «لسه ما اتحسبتش».
+export function mcqCorrectComplete(questions, mcqCorrect) {
+  return (questions || []).filter(q => q.type === "mcq")
+    .every(q => typeof mcqCorrect?.[q.id] === "boolean");
+}
+export function attemptMcqNeedsRecalc(questions, attempt) {
+  return !attempt || attempt.mcqScore == null ||
+    !mcqCorrectComplete(questions, attempt.mcqCorrect);
+}
+// v61: النهائية = حالة graded + صفر مقالي مستني + تصحيح اختياري مكتمل
+// (درجة + خريطة صح/غلط كاملة). أي نقص = مفيش درجة نهائية تتعرض.
+export function resultFinality(questions, attempt) {
+  const pendingEssayCount = (questions || [])
+    .filter(q => q.type === "essay" && attempt?.essayGrades?.[q.id] === undefined).length;
+  const mcqComplete = attempt?.mcqScore != null &&
+    mcqCorrectComplete(questions, attempt?.mcqCorrect);
+  return {
+    pendingEssayCount,
+    mcqComplete,
+    isFinal: attempt?.status === "graded" && pendingEssayCount === 0 && mcqComplete
+  };
 }
 // ============================================================
 // نهاية الكود المضمّن
@@ -1469,7 +1494,12 @@ function bindEvents() {
   // تكبير صورة السؤال بالضغط عليها — بيشتغل في الامتحان والمراجعة وتصحيح المقالي وعرض الإجابات
   document.addEventListener("click", (e) => {
     const overlay = $("imgZoomOverlay");
-    if (overlay && !overlay.classList.contains("hidden")) { closeImageZoom(); return; }
+    if (overlay && !overlay.classList.contains("hidden")) {
+      // v63: الضغط على الصورة نفسها يبدّل بين التكبير (220%) والملاءمة،
+      // والضغط على الخلفية أو زرار ✕ بيقفل.
+      if (e.target === $("imgZoomImg")) { $("imgZoomImg").classList.toggle("zoom-fit"); overlay.scrollTop = 0; overlay.scrollLeft = 0; return; }
+      closeImageZoom(); return;
+    }
     const img = e.target.closest?.(".question-img");
     if (img && img.getAttribute("src") && !img.classList.contains("hidden")) openImageZoom(img.src);
   });
@@ -2698,7 +2728,9 @@ function openImageZoom(src) {
   const big = $("imgZoomImg");
   if (!overlay || !big || !src) return;
   big.src = src;
+  big.classList.remove("zoom-fit");
   overlay.scrollTop = 0;
+  overlay.scrollLeft = 0;
   show(overlay);
 }
 function closeImageZoom() {
@@ -3061,7 +3093,9 @@ async function gradeEssay(attempt, question, val, questionsOpt, comment) {
   // لو القراءة فشلت برضه: ما نعتمدش درجة ناقصة — نرمي خطأ والمتصل يعرضه.
   let mcqScore = attempt.mcqScore;
   let mcqCorrect = attempt.mcqCorrect;
-  if (mcqScore == null) {
+  // v61: إعادة الحساب لو الخريطة ناقصة كمان، مش الدرجة null بس
+  const needsMcqRecalc = attemptMcqNeedsRecalc(questions, attempt);
+  if (needsMcqRecalc) {
     try {
       const keyMap = await getAnswerKey(attempt.examId);
       assertKeyComplete(questions, keyMap);
@@ -3083,7 +3117,7 @@ async function gradeEssay(attempt, question, val, questionsOpt, comment) {
   const update = {
     [`essayGrades.${question.id}`]: val,
     finalScore,
-    ...(attempt.mcqScore == null ? { mcqScore, mcqCorrect } : {}),
+    ...(needsMcqRecalc ? { mcqScore, mcqCorrect } : {}),
     status: allGraded ? "graded" : "submitted"
   };
   if (typeof comment === "string") {
@@ -3219,7 +3253,7 @@ async function renderResults() {
     .sort((a, b) => (b.finalScore ?? -1) - (a.finalScore ?? -1));
 
   // نسبة الطالب جنب المجموع في قايمة النتائج (v50)
-  const pctLabel = (score, total) => (score == null || !total) ? "" : ` (${Math.round((score / total) * 100)}%)`;
+  const pctLabel = (score, total) => (score == null || !total) ? "" : ` (<bdi dir="ltr">${Math.round((score / total) * 100)}%</bdi>)`;
   list.innerHTML = attempts.map(a => `
     <div class="list-item">
       <div class="item-main">
@@ -3231,7 +3265,7 @@ async function renderResults() {
       <div class="item-actions">
         <button class="btn btn-ghost btn-small" data-answers="${a.id}" type="button">عرض الإجابات 🍎</button>
         <button class="btn btn-primary btn-small" data-regrade="${a.id}" type="button">تعديل التصحيح</button>
-        ${a.mcqScore == null || !a.mcqCorrect ? `<button class="btn btn-small" data-recalc="${a.id}" type="button">إعادة حساب الدرجة 🍎</button>` : ""}
+        ${attemptMcqNeedsRecalc(questions, a) ? `<button class="btn btn-small" data-recalc="${a.id}" type="button">إعادة حساب الدرجة 🍎</button>` : ""}
         <button class="btn btn-small" data-reset="${a.id}" type="button">إعادة المحاولة 🍎</button>
       </div>
       <div id="answers-${a.id}"></div>
@@ -3364,8 +3398,8 @@ async function renderWeeklyReport() {
         <div class="list-item">
           <div class="item-main">
             <span class="item-title">${esc(r.student.name)}</span>
-            <div class="item-sub">امتحانات: ${r.takenCount} — النسبة الكلية: ${r.totalPct == null ? "—" : r.totalPct + "%"}${r.pendingCount ? ` — ⏳ مستني التصحيح: ${r.pendingCount}` : ""}${r.takenCount === 0 ? " — ممتحنش الأسبوع ده" : ""}</div>
-            ${r.exams.map(e => `<div class="item-sub">• ${esc(e.title)}: ${e.deleted ? "مش محسوب في النسبة" : e.graded ? `${e.score}/${e.total} (${e.pct ?? "—"}%)` : "مستني التصحيح"}</div>`).join("")}
+            <div class="item-sub">امتحانات: ${r.takenCount} — النسبة الكلية: ${r.totalPct == null ? "—" : `<bdi dir="ltr">${r.totalPct}%</bdi>`}${r.pendingCount ? ` — ⏳ مستني التصحيح: ${r.pendingCount}` : ""}${r.takenCount === 0 ? " — ممتحنش الأسبوع ده" : ""}</div>
+            ${r.exams.map(e => `<div class="item-sub">• ${esc(e.title)}: ${e.deleted ? "مش محسوب في النسبة" : e.graded ? `<bdi dir="ltr">${e.score}/${e.total} (${e.pct ?? "—"}%)</bdi>` : "مستني التصحيح"}</div>`).join("")}
           </div>
           <div class="item-actions"><button class="btn btn-ghost btn-small" data-trend="${r.student.id}" type="button">📊 اتجاه المستوى</button></div>
           <div id="trend-${r.student.id}"></div>
@@ -3472,7 +3506,8 @@ function openRegrade(attempt, questions) {
       // من المفاتيح الأول — المجموع كان بيطلع ناقص ونهائي بصمت
       let mcqScore = attempt.mcqScore;
       let mcqCorrect = attempt.mcqCorrect;
-      if (mcqScore == null) {
+      const needsMcqRecalc = attemptMcqNeedsRecalc(questions, attempt);
+      if (needsMcqRecalc) {
         const keyMap = await getAnswerKey(attempt.examId);
         assertKeyComplete(questions, keyMap);
         const graded = computeMcq(questions, attempt.answers || {}, keyMap);
@@ -3482,7 +3517,7 @@ function openRegrade(attempt, questions) {
       const finalScore = mcqScore + essayScore;
       await updateDoc(doc(db, "attempts", attempt.id), {
         essayGrades, essayComments, finalScore,
-        ...(attempt.mcqScore == null ? { mcqScore, mcqCorrect } : {}),
+        ...(needsMcqRecalc ? { mcqScore, mcqCorrect } : {}),
         status: "graded"
       });
       try { await deleteDoc(doc(db, "watchFeed", attempt.id)); } catch { /* تجاهل */ }
@@ -4046,11 +4081,11 @@ async function renderStudentReport(exams, attempts) {
     const caption = trendCaption(report.exams);
     const totalLine = report.totalPct == null
       ? `<p class="hint">لا توجد درجات بعد${report.pendingCount ? " — ⏳ مستني تصحيح المقالي" : ""}</p>`
-      : `<p class="report-total">النسبة الكلية الأسبوع ده: <strong>${report.totalPct}%</strong> — امتحانات: ${report.takenCount}${report.pendingCount ? ` — ⏳ مستني التصحيح: ${report.pendingCount}` : ""}</p>`;
+      : `<p class="report-total">النسبة الكلية الأسبوع ده: <strong><bdi dir="ltr">${report.totalPct}%</bdi></strong> — امتحانات: ${report.takenCount}${report.pendingCount ? ` — ⏳ مستني التصحيح: ${report.pendingCount}` : ""}</p>`;
     const list = report.exams.map(e => `
       <div class="list-item"><div class="item-main">
         <span class="item-title">${esc(e.title)}</span>
-        <div class="item-sub">${e.deleted ? "مش محسوب في النسبة" : e.graded ? `${e.score}/${e.total} (${e.pct ?? "—"}%)` : "⏳ مستني التصحيح"}</div>
+        <div class="item-sub">${e.deleted ? "مش محسوب في النسبة" : e.graded ? `<bdi dir="ltr">${e.score}/${e.total} (${e.pct ?? "—"}%)</bdi>` : "⏳ مستني التصحيح"}</div>
       </div>${e.attemptId && !e.deleted ? `<div class="item-actions"><button class="btn btn-primary btn-small" data-result="${e.attemptId}" type="button">عرض النتيجة</button></div>` : ""}</div>`).join("");
     box.innerHTML = totalLine
       + (arrow ? `<div class="chart-wrap">${arrow}${caption ? `<p class="hint trend-caption">${esc(caption)}</p>` : ""}</div>` : "")
@@ -5198,15 +5233,18 @@ async function submitExam(auto, reason) {
       mcqScore = graded.mcqScore;
       mcqCorrect = graded.mcqCorrect;
       finalScore = mcqScore + essayScore;
+      // v61: الدرجة وخريطة صح/غلط والحالة في تحديث واحد. قبل كده
+      // الخريطة كانت تحديثًا منفصلًا بعد قلب الحالة لـ graded، وقواعد
+      // Firestore بتسمح بتحديث الطالب بس طول ما الحالة submitted —
+      // فالتحديث التاني كان بيترفض بصمت كل ما المقالي يبقى مصحح
+      // (فاضي/صفر) عند التسليم، وتفضل الخريطة {} والأسئلة تظهر
+      // «لسه ما اتحسبتش» رغم إن الدرجة نهائية. لو التحديث الواحد
+      // فشل، الدرجات بتفضل null والمستر يعيد الحساب من النتائج.
       await updateDoc(doc(db, "attempts", ref.id), {
-        mcqScore, finalScore,
+        mcqScore, mcqCorrect, finalScore,
         status: allEssaysGraded ? "graded" : "submitted",
         gradedAt: serverTimestamp()
       });
-      // خريطة صح/غلط لكل سؤال بتتكتب لوحدها best-effort — عشان لو قواعد v7
-      // سمحت بالدرجات بس، التصحيح نفسه ما يفشلش؛ مراجعة الطالب بس اللي هتظهر
-      // من غير صح/غلط لحد ما المستر يعيد الحساب من النتائج.
-      try { await updateDoc(doc(db, "attempts", ref.id), { mcqCorrect }); } catch { /* تجاهل */ }
     } catch {
       gradingFailed = true;
     }
@@ -5301,8 +5339,31 @@ async function showResult(attemptId) {
   // v57: النهائية مش بالحالة بس — لو فيه أي سؤال مقالي من غير درجة
   // (محاولة اتقفلت graded غلط أو أسئلة اتعدلت بعد التسليم) النتيجة
   // مش نهائية ومفيش درجات تظهر لحد ما المستر يصحح المقالي كله.
-  const pendingEssayCount = questions.filter(q => q.type === "essay" && attempt.essayGrades?.[q.id] === undefined).length;
-  const isFinal = attempt.status === "graded" && pendingEssayCount === 0;
+  // v61: وتصحيح الاختياري لازم يكون مكتمل كمان (درجة + خريطة صح/غلط
+  // لكل سؤال) — محاولات قديمة اتقفلت graded وخريطتها {} فاضية بسبب
+  // كتابة منفصلة اترفضت من القواعد. لو المحاولة graded والمقالي
+  // كامل والخريطة ناقصة، بنحسبها محليًا من مفاتيح الإجابات للعرض
+  // والطباعة بس (من غير كتابة — القواعد ما بتسمحش للطالب يكتب على
+  // محاولة graded، والمستر يقدر يثبتها بـ«إعادة حساب الدرجة»).
+  // لو المفاتيح مش متاحة/ناقصة: مفيش درجة نهائية، رسالة انتظار.
+  let { pendingEssayCount, mcqComplete, isFinal } = resultFinality(questions, attempt);
+  if (!isFinal && attempt.status === "graded" && pendingEssayCount === 0 && !mcqComplete) {
+    try {
+      const keyMap = {};
+      for (const q of questions) {
+        if (q.type === "mcq" && q.correctIndex !== undefined && q.correctIndex !== null) keyMap[q.id] = q.correctIndex;
+      }
+      try { Object.assign(keyMap, await readAnswerKeyWithRetry(attempt.examId)); } catch { /* fallback correctIndex */ }
+      assertKeyComplete(questions, keyMap);
+      const gradedMcq = computeMcq(questions, attempt.answers || {}, keyMap);
+      const essayScore = questions.filter(q => q.type === "essay")
+        .reduce((sum, q) => sum + (attempt.essayGrades?.[q.id] || 0), 0);
+      attempt.mcqCorrect = gradedMcq.mcqCorrect;
+      attempt.mcqScore = gradedMcq.mcqScore;
+      attempt.finalScore = gradedMcq.mcqScore + essayScore;
+      ({ pendingEssayCount, mcqComplete, isFinal } = resultFinality(questions, attempt));
+    } catch { /* المفاتيح ناقصة — النتيجة تفضل مش نهائية تحت */ }
+  }
 
   // الإجابات التفصيلية بتظهر تلقائيًا أول ما النتيجة تبقى نهائية (المحاولة اتصححت كلها) — من غير تفعيل من المدرس
   // v45: فيديو وصور الحل بنفس البوابة — بعد النتيجة النهائية بس
@@ -5368,8 +5429,6 @@ async function showResult(attemptId) {
   }
 
   const scoreVal = attempt.finalScore ?? attempt.mcqScore ?? 0;
-  // v41: لو درجة الاختياري null يبقى التصحيح فشل أثناء التسليم — ما نعرضش صفر مفبرك
-  const scoreKnown = attempt.mcqScore != null;
   const pct = totalMarks ? (scoreVal / totalMarks) * 100 : 0;
   const pctTxt = (Math.round(pct * 10) / 10).toString().replace(/\.0$/, "");
   const comment = !isFinal ? "" :
@@ -5381,14 +5440,19 @@ async function showResult(attemptId) {
     pct >= 50 ? "سيء 👎 جرب تذاكر ، جرب كدة تفتح كتاب وتذاكر" :
     "سيء جدا ، كار التعليم ده مش كارك";
   // v57: طول ما المقالي مستني تصحيح مفيش أي درجة تظهر — رسالة انتظار بس
+  // v61: ونفس القاعدة لو تصحيح الاختياري ناقص ومش قابل للحساب محليًا —
+  // مفيش درجة ولا نسبة ولا طباعة لحد ما المستر يعيد حساب الدرجة.
   $("resultBody").innerHTML = pendingEssayCount > 0 ? `
     <div class="score-big">⏳</div>
     <p class="score-comment">نتيجتك مستنية تصحيح المقالي</p>
-    <p class="hint">درجتك النهائية هتظهر هنا بعد ما المستر يصحح الأسئلة المقالية (${pendingEssayCount} سؤال مستني التصحيح).</p>` : `
-    <div class="score-big">${scoreKnown ? `${scoreVal} / ${totalMarks}` : "—"}</div>
-    <div class="score-pct">${scoreKnown ? pctTxt + "%" : "—"}</div>
+    <p class="hint">درجتك النهائية هتظهر هنا بعد ما المستر يصحح الأسئلة المقالية (${pendingEssayCount} سؤال مستني التصحيح).</p>` : !isFinal ? `
+    <div class="score-big">⏳</div>
+    <p class="score-comment">نتيجتك مستنية مراجعة المستر</p>
+    <p class="hint">درجتك النهائية هتظهر هنا بعد ما المستر يراجع تصحيح الامتحان ويعتمده.</p>` : `
+    <div class="score-big"><bdi dir="ltr">${scoreVal} / ${totalMarks}</bdi></div>
+    <div class="score-pct"><bdi dir="ltr">${pctTxt}%</bdi></div>
     ${comment ? `<p class="score-comment">${comment}</p>` : ""}
-    <p class="hint">${!scoreKnown ? "⚠️ حصلت مشكلة في حساب درجة الاختياري أثناء التسليم — المستر هيراجعها ويصححها، والدرجة هتظهر هنا." : isFinal ? "دي درجتك النهائية ✅" : "دي درجة الاختياري لحد دلوقتي — الدرجة النهائية هتظهر بعد تصحيح المقالي."}</p>
+    <p class="hint">دي درجتك النهائية ✅</p>
     ${reviewHtml}`;
   const toggleBtn = $("toggleDetailedBtn");
   toggleBtn.textContent = "عرض الإجابات التفصيلية 🍎";
@@ -5458,7 +5522,7 @@ async function printExam(withAnswers) {
       <img class="print-logo" src="logo-watermark.png" alt="شعار MR التفاحة">
       <div class="print-brand">منصة امتحانات مستر محمد رمضان — مستر فيزيا</div>
       <div class="print-title">${esc(exam.title || "الامتحان")}${withAnswers ? " — بالإجابات الصحيحة" : ""}</div>
-      <div class="print-meta">الطالب: ${esc(studentName)}${session?.code ? " — كود: " + esc(session.code) : ""} &nbsp;|&nbsp; التاريخ: ${dateTxt}${withAnswers ? ` &nbsp;|&nbsp; الدرجة: ${scoreVal} / ${totalMarks}` : ""}</div>
+      <div class="print-meta">الطالب: ${esc(studentName)}${session?.code ? " — كود: " + esc(session.code) : ""} &nbsp;|&nbsp; التاريخ: <bdi dir="ltr">${dateTxt}</bdi>${withAnswers ? ` &nbsp;|&nbsp; الدرجة: <bdi dir="ltr">${scoreVal} / ${totalMarks}</bdi>` : ""}</div>
     </div>
     ${items}${solHtml}
     <div class="print-footer">الفيزيا محتاجة فنان 🍎</div>`;
