@@ -5425,7 +5425,7 @@ async function showResult(attemptId) {
         ${solImgHtml}
       </div>`;
     }).join("");
-    reviewHtml = `<div id="detailedReview" class="review-list hidden">${videoHtml}${solImagesHtml}${review}</div>`;
+    reviewHtml = `<div id="detailedReview" class="review-list">${videoHtml}${solImagesHtml}${review}</div>`;
   }
 
   const scoreVal = attempt.finalScore ?? attempt.mcqScore ?? 0;
@@ -5455,7 +5455,7 @@ async function showResult(attemptId) {
     <p class="hint">دي درجتك النهائية ✅</p>
     ${reviewHtml}`;
   const toggleBtn = $("toggleDetailedBtn");
-  toggleBtn.textContent = "عرض الإجابات التفصيلية 🍎";
+  toggleBtn.textContent = "إخفاء الإجابات التفصيلية 🍎"; // v64: اللوحة بقت مفتوحة لوحدها
   toggleBtn.classList.toggle("hidden", !showDetailed);
   // v56: الطباعة بعد النتيجة النهائية بس (المستر طلبها صراحة 2026-12-12)
   lastResultPrint = isFinal ? { exam, questions, attempt, totalMarks, scoreVal } : null;
