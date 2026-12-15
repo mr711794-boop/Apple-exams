@@ -1088,9 +1088,24 @@ function loadSession() {
 }
 
 // ---------------- التنقل بين الشاشات ----------------
+// v64 — خلفية كل شاشة/تبويب من الصور الثماني (1 مدخل أحمر سادة، 2 فضي، 3 طباشيري، 4 كرتوني، 5 بنفسجي، 6 زمردي، 7 سماوية، 8 غروب)
+const SCREEN_BG = { loginScreen: 1, studentScreen: 7, examScreen: 3, resultScreen: 5 };
+const TAB_BG = { examsTab: 2, gradingTab: 3, resultsTab: 5, weeklyTab: 6, classesTab: 7, notificationsTab: 8, settingsTab: 4 }; // الأحمر السادة (1) للمدخل بس، وكل تبويب مدرس له خلفيته
+function setBackground(n) { if (n) document.body.dataset.bg = n; }
+// تحميل مسبق هادي للخلفيات عشان التبديل بين التبويبات يبقى فوري
+window.addEventListener("load", () => setTimeout(() => {
+  ["bg1-red.webp", "bg2-silver.webp", "bg3-chalk.webp", "bg4-cartoon.webp", "bg5-purple.webp", "bg6-emerald.webp", "bg7-sky.webp", "bg8-sunset.webp"]
+    .forEach(src => { const i = new Image(); i.src = src; });
+}, 1500));
+
 function showScreen(id) {
   ["loginScreen", "teacherScreen", "studentScreen", "examScreen", "resultScreen"]
     .forEach(s => (s === id ? show($(s)) : hide($(s))));
+  if (SCREEN_BG[id]) setBackground(SCREEN_BG[id]);
+  else if (id === "teacherScreen") {
+    const active = document.querySelector("#teacherTabs .tab.active");
+    setBackground(TAB_BG[active?.dataset.tab] || 4);
+  }
   window.scrollTo(0, 0);
 }
 
@@ -1544,6 +1559,7 @@ function bindEvents() {
 }
 
 function switchTab(tabId) {
+  setBackground(TAB_BG[tabId] || 4);
   document.querySelectorAll("#teacherTabs .tab").forEach(t =>
     t.classList.toggle("active", t.dataset.tab === tabId));
   ["classesTab", "examsTab", "gradingTab", "resultsTab", "weeklyTab", "notificationsTab", "settingsTab"]
@@ -5455,7 +5471,7 @@ async function showResult(attemptId) {
     <p class="hint">دي درجتك النهائية ✅</p>
     ${reviewHtml}`;
   const toggleBtn = $("toggleDetailedBtn");
-  toggleBtn.textContent = "إخفاء الإجابات التفصيلية 🍎"; // v64: اللوحة بقت مفتوحة لوحدها
+  toggleBtn.textContent = "إخفاء الإجابات التفصيلية 🍎"; // v64 live: اللوحة مفتوحة لوحدها — محفوظة في v65
   toggleBtn.classList.toggle("hidden", !showDetailed);
   // v56: الطباعة بعد النتيجة النهائية بس (المستر طلبها صراحة 2026-12-12)
   lastResultPrint = isFinal ? { exam, questions, attempt, totalMarks, scoreVal } : null;

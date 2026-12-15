@@ -756,3 +756,35 @@ input:focus, select:focus, textarea:focus{ border-color:var(--btn-yellow-dark); 
 
 /* v63: تكبير حقيقي لصورة السؤال */
 .img-zoom-overlay img.zoom-fit { width: 100%; cursor: zoom-in; }
+
+/* =====================================================================
+   v64 — خلفيات الصور الثماني لكل تبويب/شاشة (طلب المستر 2026-12-14)
+   body[data-bg] بيتبدل من app.js مع التنقل: 1 أحمر سادة (المدخل)، 2 فضي (الامتحانات)، 3 طباشيري (التصحيح)،
+   4 كرتوني أحمر (الإعدادات)، 5 بنفسجي ذهبي (النتائج)، 6 زمردي (الأسبوعي)،
+   7 جزيرة سماوية (الفصول والطلبة)، 8 غروب مدينة (الإشعارات). طبقة تعتيم فوق الصورة عشان النصوص
+   والتبويبات الصفرا تفضل مقروءة، خصوصًا على الفضية.
+   ===================================================================== */
+body::before{
+  background:center center / cover no-repeat;
+  filter:none; mix-blend-mode:normal; opacity:1;
+  -webkit-mask-image:none; mask-image:none;
+}
+body[data-bg="1"]::before{ background-image:url('bg1-red.webp'); }
+body[data-bg="2"]::before{ background-image:url('bg2-silver.webp'); }
+body[data-bg="3"]::before{ background-image:url('bg3-chalk.webp'); }
+body[data-bg="4"]::before{ background-image:url('bg4-cartoon.webp'); }
+body[data-bg="5"]::before{ background-image:url('bg5-purple.webp'); }
+body[data-bg="6"]::before{ background-image:url('bg6-emerald.webp'); }
+body[data-bg="7"]::before{ background-image:url('bg7-sky.webp'); }
+body[data-bg="8"]::before{ background-image:url('bg8-sunset.webp'); }
+body::after{
+  content:""; position:fixed; inset:0; z-index:0; pointer-events:none;
+  background:rgba(94,10,12,.30);
+}
+body[data-bg="2"]::after{ background:rgba(38,44,62,.52); }
+body[data-bg="5"]::after{ background:rgba(42,8,70,.28); }
+body[data-bg="6"]::after{ background:rgba(3,48,42,.28); }
+body[data-bg="7"]::after{ background:rgba(8,52,74,.48); }
+body[data-bg="8"]::after{ background:rgba(74,24,10,.36); }
+.footer{ position:relative; z-index:1; }
+@media print{ body::before, body::after{ display:none !important; } }
