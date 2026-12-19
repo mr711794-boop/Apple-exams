@@ -461,6 +461,73 @@ export function formatViolations(violations) {
   return violations ? String(violations) : "—";
 }
 
+// ---------- 5ب. تنبيهات غش للمدرس والطالب (v69) ----------
+// بقرار المستر التنبيه بيظهر للطالب نفسه فورًا كمان، بصياغة حازمة،
+// مع بقاء الشارة عند المدرس — ومن غير عقاب تلقائي أو تغيير درجة.
+// (أ) لزق نص في إجابة مقالية: بنسجل الحدث وحجم النص وتوقيته من بدء
+// الامتحان، والمدرس يشوف شارة «مشتبه — يحتاج مراجعة» في التصحيح
+// والنتائج، والطالب بتظهر له رسالة فورية حازمة. مفيش منع ولا عقاب تلقائي.
+// اللزق ممكن يكون من مسودة الطالب نفسه، فدي قرينة مراجعة مش إدانة.
+// بنسجل من 10 حروف، والشارة بتظهر من لزقة واحدة 30 حرف أو أكتر
+// (لزق كلمة أو رقم صغير مش قرينة).
+export const PASTE_RECORD_MIN_CHARS = 10;
+export const PASTE_FLAG_MIN_CHARS = 30;
+export const PASTE_EVENTS_CAP = 50;
+export function recordPasteEvent(events, qid, chars, elapsedSec) {
+  const list = Array.isArray(events) ? events.slice() : [];
+  if (!qid || !(chars >= PASTE_RECORD_MIN_CHARS)) return list;
+  list.push({ qid: String(qid), chars: Math.round(chars),
+    atSec: elapsedSec == null ? null : Math.max(0, Math.round(elapsedSec)) });
+  return list.slice(-PASTE_EVENTS_CAP);
+}
+export function pasteSummary(events, qid) {
+  const list = (Array.isArray(events) ? events : [])
+    .filter(e => e && (!qid || e.qid === qid));
+  return {
+    count: list.length,
+    totalChars: list.reduce((sum, e) => sum + (e.chars || 0), 0),
+    maxChars: list.reduce((m, e) => Math.max(m, e.chars || 0), 0),
+    flagged: list.some(e => (e.chars || 0) >= PASTE_FLAG_MIN_CHARS)
+  };
+}
+// نص شارة اللزق للمدرس ("" لو مفيش قرينة تستاهل) — qid اختياري لسؤال بعينه
+export function pasteFlagText(attempt, qid) {
+  const sum = pasteSummary(attempt?.pasteEvents, qid);
+  if (!sum.flagged) return "";
+  return `⚠️ لزق نص في إجابة مقالية — مشتبه، يحتاج مراجعة (${sum.count} مرة، أكبر لزقة ${sum.maxChars} حرف)`;
+}
+// (ب) إنهاء سريع مشبوه: تسليم في أقل من 20% من مدة الامتحان، بشرط
+// الامتحان نفسه 20 دقيقة على الأقل (الامتحانات القصيرة ما تتعلّمش
+// ظلمًا) والطالب جاوب 80% على الأقل من الأسئلة (تسليم فاضي سريع مش
+// غش). مثال المستر: امتحان ساعة في 10 دقائق = 16.7% فيتعلّم.
+// السرعة ممكن تكون تفوقًا، فالشارة «مشتبه — يحتاج مراجعة» بس.
+export const FAST_FINISH_RATIO = 0.2;
+export const FAST_FINISH_MIN_EXAM_MIN = 20;
+export const FAST_FINISH_MIN_ANSWERED_RATIO = 0.8;
+export function isFastFinishSuspect(durationSec, examDurationMin, answeredRatio) {
+  if (durationSec == null || !(examDurationMin >= FAST_FINISH_MIN_EXAM_MIN)) return false;
+  if (answeredRatio != null && answeredRatio < FAST_FINISH_MIN_ANSWERED_RATIO) return false;
+  return durationSec < examDurationMin * 60 * FAST_FINISH_RATIO;
+}
+// رسالة الطالب الفورية عند لزق إجابة منسوخة (حازمة بقرار المستر،
+// والحكم النهائي لمراجعة المدرس)
+export function pasteStudentMessage(chars) {
+  if (!(chars >= PASTE_FLAG_MIN_CHARS)) return "";
+  return "⚠️ انت غشاش! حطيت إجابة منسوخة ملزوقة، مش كتابة بإيدك. اللزقة دي اتسجلت واتعلّمت عند المستر كمشتبه غش وهيتراجعها بنفسه. اكتب إجابتك بنفسك.";
+}
+// رسالة الطالب عند التسليم السريع المشبوه
+export function fastStudentMessage(durationSec, examDurationMin) {
+  const mins = durationSec == null ? "؟" : Math.max(1, Math.round(durationSec / 60));
+  return `⚠️ انت مشتبه غش! خلّصت الامتحان في ${mins} دقيقة بس من ${examDurationMin} دقيقة، وده وقت قياسي مش منطقي. اتسجلت واتعلّمت عند المستر وهيتراجعها بنفسه.`;
+}
+export function fastFlagText(attempt) {
+  const suspect = attempt?.fastFinishSuspect === true ||
+    isFastFinishSuspect(attempt?.durationSec, attempt?.examDurationMin, attempt?.answeredRatio);
+  if (!suspect) return "";
+  const mins = attempt.durationSec == null ? "؟" : Math.max(1, Math.round(attempt.durationSec / 60));
+  return `⚠️ إنهاء سريع مشبوه — يحتاج مراجعة (خلّص في ${mins} دقيقة من ${attempt.examDurationMin} دقيقة)`;
+}
+
 // ---------- 6. تجميع الطلبة حسب الصف — ترتيب أبجدي ----------
 // students: [{id, name, code, classId, ...}]
 // classes: [{id, name}] بالترتيب اللي المدرس أنشأهم بيه (getClasses بيرجعهم كده)
@@ -546,7 +613,7 @@ export function buildNotTakenCopyText(groups) {
   const lines = [];
   (groups || []).forEach(g => {
     lines.push(`الصف: ${g.className}`);
-    g.students.forEach(s => lines.push(`${s.name || "—"} — ${s.code || "—"} — ${g.className}`));
+    g.students.forEach(s => lines.push(`${s.name || "—"} — ${g.className}`)); // v66: من غير أكواد في نص النسخ
   });
   return lines.join("\n");
 }
@@ -558,7 +625,10 @@ export function buildNotTakenCopyText(groups) {
 export function weekRange(nowMs, weeksAgo = 0) {
   const d = new Date(nowMs);
   d.setHours(0, 0, 0, 0);
-  const endMs = nowMs;
+  // v66: الأسبوع اللي فات بينتهي قبل بداية الأسبوع الحالي — قبل كده
+  // النهاية كانت «الآن» دايمًا ففترة الأسبوع الماضي كانت بتشمل الحالي.
+  const endMs = weeksAgo === 0 ? nowMs
+    : d.getTime() - (7 * weeksAgo - 1) * 24 * 60 * 60 * 1000 - 1;
   const startMs = d.getTime() - (6 + 7 * weeksAgo) * 24 * 60 * 60 * 1000;
   const fmt = (ms) => { const x = new Date(ms); return `${x.getDate()}/${x.getMonth() + 1}/${x.getFullYear()}`; };
   return { startMs, endMs, label: `من ${fmt(startMs)} إلى ${fmt(endMs)}` };
@@ -809,10 +879,10 @@ export function trendCaption(points) {
 // على أندرويد، فالدرع كان بيقع والكاميرا لسه بتقفل، وأي حدث hidden بعد
 // كده كان بيشغّل مهلة الـ15 ثانية والتسليم التلقائي والطالبة لسه في الكاميرا.
 // الإصلاح: الدرع حالة مش وقت — من الضغطة على 📷 لحد ما الصورة تتأكد
-// (أو الإلغاء يتأكد) والصفحة ترجع ظاهرة. بحد أقصى 10 دقائق للّقطة
+// (أو الإلغاء يتأكد) والصفحة ترجع ظاهرة. بحد أقصى 10 دقائق للّقطة (v66 — كان 30 دقيقة فعليًا)
 // الواحدة (حارس)، وبحد 5 لقطات للمحاولة (العدّاد بيتحفظ في الجلسة
 // عشان يفضل بعد تحديث الصفحة).
-export const CAMERA_SHIELD_MAX_MS = 1800000; // 10 دقائق
+export const CAMERA_SHIELD_MAX_MS = 600000; // v66: 10 دقائق بقرار المستر كحد أقصى للصورة الواحدة (كان 30 دقيقة فعليًا)
 export function cameraShieldActive(pickingImage, pickingSince, nowMs) {
   if (!pickingImage) return false;
   return nowMs - pickingSince < CAMERA_SHIELD_MAX_MS;
@@ -1475,7 +1545,7 @@ function bindEvents() {
   // النتائج والإعدادات
   $("resultsExam").addEventListener("change", renderResults);
   $("notTakenBtn").addEventListener("click", showNotTaken);
-  // v66: تصدير النتائج CSV — optional chaining لو الصفحة القديمة لسه متخزنة
+  // v68: تصدير النتائج CSV (منقول من الحي)
   $("exportResultsCsvBtn")?.addEventListener("click", exportResultsCsv);
   $("weekCurrentBtn").addEventListener("click", () => { weeklyWeeksAgo = 0; renderWeeklyReport(); });
   $("weekPrevBtn").addEventListener("click", () => { weeklyWeeksAgo = 1; renderWeeklyReport(); });
@@ -1494,7 +1564,7 @@ function bindEvents() {
     stopExamRun();
     hide($("examExitBtn"));
     await renderStudentExams();
-    showView("studentHomeView");
+    showScreen("studentScreen"); // v66: كان showView غير موجودة فالزر معطوب
   });
   // v41: تحذير قبل الخروج من صفحة الامتحان (تحديث/قفل التبويب/رجوع) —
   // الخروج نفسه ما بيرجعش وقت جديد أصلًا (الجلسة على السيرفر بتكمل على
@@ -2017,13 +2087,24 @@ function paintStudents() {
     <div class="list-item">
       <div class="item-main">
         <span class="item-title">${esc(s.name)}</span>
-        <div class="item-sub">الكود: ${esc(s.code)} — الصف: ${esc(g.className)}${s.parentPhone ? " — ولي الأمر: " + esc(s.parentPhone) : ""}</div>
+        <div class="item-sub">الكود: <span data-code-mask="${s.id}">••••</span> — الصف: ${esc(g.className)}${s.parentPhone ? " — ولي الأمر: " + esc(s.parentPhone) : ""}</div>
       </div>
       <div class="item-actions">
+        <button class="btn btn-small" data-show-code="${s.id}" type="button">إظهار الكود</button>
         <button class="btn btn-small" data-edit-student="${s.id}" type="button">تعديل</button>
-        <button class="btn btn-danger btn-small" data-del-student="${s.id}" data-del-code="${esc(s.code)}" type="button">حذف</button>
+        <button class="btn btn-danger btn-small" data-del-student="${s.id}" type="button">حذف</button>
       </div>
     </div>`).join("")}`).join("") || `<p class="hint">${q ? "مفيش طالب مطابق للبحث." : "مفيش طلبة."}</p>`;
+  // v66: الكود مخفي افتراضيًا في القائمة — بيظهر بس بضغطة صريحة لكل طالب
+  $("studentsList").querySelectorAll("[data-show-code]").forEach(btn =>
+    btn.addEventListener("click", () => {
+      const st = students.find(x => x.id === btn.dataset.showCode);
+      const mask = $("studentsList").querySelector(`[data-code-mask="${btn.dataset.showCode}"]`);
+      if (!st || !mask) return;
+      const showing = mask.textContent !== "••••";
+      mask.textContent = showing ? "••••" : (st.code || "—");
+      btn.textContent = showing ? "إظهار الكود" : "إخفاء الكود";
+    }));
   $("studentsList").querySelectorAll("[data-edit-student]").forEach(btn =>
     btn.addEventListener("click", () => {
       const st = students.find(x => x.id === btn.dataset.editStudent);
@@ -2035,7 +2116,7 @@ function paintStudents() {
       if (!confirm(`حذف الطالب «${st?.name || ""}» نهائيًا؟ مش هيقدر يدخل الموقع تاني، ومحاولاته ودرجاته القديمة هتفضل في النتائج من غير اسم.`)) return;
       try {
         await deleteDoc(doc(db, "students", btn.dataset.delStudent));
-        if (btn.dataset.delCode) await deleteDoc(doc(db, "loginIndex", btn.dataset.delCode));
+        if (st?.code) await deleteDoc(doc(db, "loginIndex", st.code)); // v66: الكود مش في HTML القائمة
         // v48: اشتراك إشعاراته بيتمسح معاه (كان بيضل يستقبل إشعارات صفه)
         try { await deleteDoc(doc(db, "pushSubscriptions", btn.dataset.delStudent)); } catch { /* تجاهل */ }
         await renderStudents();
@@ -3055,6 +3136,8 @@ function paintGradingQueue() {
         <div style="border-top:1px solid var(--card-border); margin-top:10px; padding-top:8px">
           <span class="item-title">${esc(gradingStudentNames.get(p.attempt.studentId) || "—")}</span>${p.isCanonical ? ` <span class="status-chip status-published">الأحدث 🍎</span>` : ""}${p.attempt.reentryCount ? ` <span class="status-chip status-auto">استكمال تلقائي ×${p.attempt.reentryCount} 🍎</span>` : ""}
           <div class="hint">سلّم: ${fmtDate(p.attempt.submittedAt)}</div>
+          ${pasteFlagText(p.attempt, p.question.id) ? `<div><span class="status-chip status-warn">${esc(pasteFlagText(p.attempt, p.question.id))}</span></div>` : ""}
+          ${fastFlagText(p.attempt) ? `<div><span class="status-chip status-warn">${esc(fastFlagText(p.attempt))}</span></div>` : ""}
           <div><strong>إجابة الطالب:</strong> ${esc(p.attempt.answers?.[p.question.id] || "(من غير إجابة نصية)")}</div>
           ${p.attempt.answerImages?.[p.question.id] ? `<img class="question-img" src="${esc(p.attempt.answerImages[p.question.id])}" alt="صورة حل الطالب">` : ""}
           <textarea id="comment-${p.attempt.id}-${p.question.id}" rows="2" placeholder="تعليق للطالب 🍎 (اختياري)" style="margin-top:8px">${esc(p.attempt.essayComments?.[p.question.id] || "")}</textarea>
@@ -3278,6 +3361,8 @@ async function renderResults() {
         <span class="item-title">${esc(studentName(a.studentId))}</span>
         <span class="status-chip ${a.status === "graded" ? "status-done" : a.status === "superseded" ? "status-auto" : "status-pending"}">${a.status === "graded" ? "درجة نهائية" : a.status === "superseded" ? "مستبدَلة — أُعيد فتحها تلقائيًا" : "مستني تصحيح المقالي"}</span>
         ${a.reentryCount ? `<span class="status-chip status-auto">استكمال تلقائي ×${a.reentryCount} 🍎</span>` : ""}
+        ${pasteFlagText(a) ? `<span class="status-chip status-warn">${esc(pasteFlagText(a))}</span>` : ""}
+        ${fastFlagText(a) ? `<span class="status-chip status-warn">${esc(fastFlagText(a))}</span>` : ""}
         <div class="item-sub">الاختياري: ${a.mcqScore ?? "—"} — المجموع: ${a.finalScore ?? a.mcqScore ?? "—"} من ${totalMarks}${pctLabel(a.finalScore ?? a.mcqScore, totalMarks)} — سلّم: ${fmtDate(a.submittedAt)} — من ${fmtTime(a.startedAt)} إلى ${fmtTime(a.submittedAt)} — مدة الامتحان: ${fmtDuration(a.durationSec)} — التليفون: ${esc(a.deviceName || "—")} — مرات الخروج: ${formatViolations(a.violations)}${a.violations ? ` (مجموع وقت الخروج: ${fmtDuration(Math.round((a.hiddenTotalMs || 0) / 1000))})` : ""}</div>
       </div>
       <div class="item-actions">
@@ -3316,11 +3401,13 @@ async function renderResults() {
     }));
 }
 
-// ---------- v66: تصدير نتائج الامتحان CSV ----------
+// ---------- v68: تصدير (منقول من الحي v66) نتائج الامتحان CSV ----------
 // ملف يفتح في Excel أو Google Sheets بنفس بيانات شاشة النتائج.
 // BOM في أول الملف عشان Excel يقرأ العربي صح.
 function csvCell(v) {
-  const s = String(v ?? "");
+  let s = String(v ?? "");
+  // v68: تحييد صيغ Excel — قيمة نصية تبدأ بـ = + - @ لا تُنفَّذ كصيغة
+  if (typeof v === "string" && /^[=+\-@\t\r]/.test(s)) s = "'" + s;
   return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
 }
 function csvDate(ts) {
@@ -3333,7 +3420,7 @@ function csvDate(ts) {
 export function buildResultsCsv(rows, totalMarks) {
   const header = ["اسم الطالب", "الكود", "الحالة", "درجة الاختياري", "الدرجة النهائية",
     "من", "النسبة %", "وقت التسليم", "مدة الحل (ثانية)", "مرات الخروج",
-    "وقت الخروج (ثانية)", "استكمال تلقائي", "الجهاز"];
+    "وقت الخروج (ثانية)", "استكمال تلقائي", "الجهاز", "تنبيه لزق نص (مشتبه)", "تنبيه إنهاء سريع (مشتبه)"];
   const statusText = (st) => st === "graded" ? "درجة نهائية"
     : st === "superseded" ? "مستبدَلة" : "مستني تصحيح المقالي";
   const lines = (rows || []).map(r => {
@@ -3344,7 +3431,8 @@ export function buildResultsCsv(rows, totalMarks) {
       r.mcqScore ?? "", score ?? "", totalMarks ?? "",
       pct, csvDate(r.submittedAt), r.durationSec ?? "",
       r.violations ?? 0, Math.round((r.hiddenTotalMs || 0) / 1000),
-      r.reentryCount ?? 0, r.deviceName || ""
+      r.reentryCount ?? 0, r.deviceName || "",
+      pasteFlagText(r), fastFlagText(r)
     ].map(csvCell).join(",");
   });
   return "\ufeff" + [header.map(csvCell).join(","), ...lines].join("\r\n");
@@ -3356,14 +3444,16 @@ async function exportResultsCsv() {
   const btn = $("exportResultsCsvBtn");
   if (btn) btn.disabled = true;
   try {
-    const [attemptsSnap, studentsSnap, questions, examSnap] = await Promise.all([
+    const [attemptsSnap, questions, examSnap] = await Promise.all([
       getDocs(query(collection(db, "attempts"), where("examId", "==", examId))),
-      getDocs(collection(db, "students")),
       getQuestions(examId),
       getDoc(doc(db, "exams", examId))
     ]);
     const totalMarks = questions.reduce((s, q) => s + q.marks, 0);
-    const byId = new Map(studentsSnap.docs.map(d => [d.id, d.data()]));
+    // v68: نقرأ طلبة المحاولات فقط لا مجموعة students كلها (توفير حصة)
+    const studentIds = [...new Set(attemptsSnap.docs.map(d => d.data().studentId).filter(Boolean))];
+    const studentSnaps = await Promise.all(studentIds.map(id => getDoc(doc(db, "students", id))));
+    const byId = new Map(studentSnaps.filter(s => s.exists()).map(s => [s.id, s.data()]));
     const rows = attemptsSnap.docs.map(d => ({ id: d.id, ...d.data() }))
       .filter(a => a.status !== "reset")
       .sort((a, b) => (b.finalScore ?? b.mcqScore ?? -1) - (a.finalScore ?? a.mcqScore ?? -1))
@@ -3432,9 +3522,19 @@ async function showNotTaken() {
           ${g.students.map(s => `
             <div class="list-item"><div class="item-main">
               <span class="item-title">${esc(s.name)}</span>${startedIdSet.has(s.id) ? ` <span class="status-chip status-pending">بدأ ولسه ما سلّمش</span>` : ""}
-              <div class="item-sub">الكود: ${esc(s.code || "—")} — الصف: ${esc(g.className)}</div>
-            </div></div>`).join("")}`).join("")}
+              <div class="item-sub">الكود: <span data-nt-code-mask="${s.id}">••••</span> — الصف: ${esc(g.className)}</div>
+            </div><div class="item-actions"><button class="btn btn-small" data-nt-show-code="${s.id}" type="button">إظهار الكود</button></div></div>`).join("")}`).join("")}
       </div>`;
+    // v66: أكواد «اللي ممتحنتش» مخفية افتراضيًا — إظهار صريح لكل طالب
+    panel.querySelectorAll("[data-nt-show-code]").forEach(btn =>
+      btn.addEventListener("click", () => {
+        const st = missing.find(x => x.id === btn.dataset.ntShowCode);
+        const mask = panel.querySelector(`[data-nt-code-mask="${btn.dataset.ntShowCode}"]`);
+        if (!st || !mask) return;
+        const showing = mask.textContent !== "••••";
+        mask.textContent = showing ? "••••" : (st.code || "—");
+        btn.textContent = showing ? "إظهار الكود" : "إخفاء الكود";
+      }));
     $("copyNotTakenBtn").addEventListener("click", async () => {
       try { await navigator.clipboard.writeText(copyText); }
       catch { const ta = document.createElement("textarea"); ta.value = copyText; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); }
@@ -3533,7 +3633,9 @@ async function toggleAttemptAnswers(attempt, questions, studentName, studentCode
   if (box.innerHTML) { box.innerHTML = ""; return; } // دوسة تانية بتقفل العرض
   const letters = ["أ", "ب", "ج", "د"];
   const code = studentCode(attempt.studentId);
-  const header = `<div class="q-student">👤 ${esc(studentName(attempt.studentId))}${code ? " — كود: " + esc(code) : ""} — المجموع: ${attempt.finalScore ?? attempt.mcqScore ?? 0} من ${totalMarks}</div>`;
+  const header = `<div class="q-student">👤 ${esc(studentName(attempt.studentId))}${code ? " — كود: " + esc(code) : ""} — المجموع: ${attempt.finalScore ?? attempt.mcqScore ?? 0} من ${totalMarks}</div>`
+    + (fastFlagText(attempt) ? `<div><span class="status-chip status-warn">${esc(fastFlagText(attempt))}</span></div>` : "")
+    + (pasteFlagText(attempt) ? `<div><span class="status-chip status-warn">${esc(pasteFlagText(attempt))}</span></div>` : "");
   const keyMap = await getAnswerKeySafe(attempt.examId);
   const items = questions.map((q, i) => {
     const ans = attempt.answers?.[q.id];
@@ -3557,6 +3659,7 @@ async function toggleAttemptAnswers(attempt, questions, studentName, studentCode
     <div class="review-item">
       <div><strong>س${i + 1} (مقالي):</strong> ${esc(q.text)} (${q.marks} درجة)</div>
       ${q.imageUrl ? `<img class="question-img" src="${esc(q.imageUrl)}" alt="صورة السؤال">` : ""}
+      ${pasteFlagText(attempt, q.id) ? `<div><span class="status-chip status-warn">${esc(pasteFlagText(attempt, q.id))}</span></div>` : ""}
       <div>إجابة الطالب: ${hasText ? esc(ans) : (ansImg ? "(صورة)" : "سابها فاضية")}</div>
       ${ansImg ? `<img class="question-img" src="${esc(ansImg)}" alt="صورة حل الطالب">` : ""}
       <div class="${grade === undefined ? "mark-pending" : "mark-ok"}">${grade === undefined ? "⏳ لسه ما اتصححش" : `الدرجة: ${grade} من ${q.marks}`}</div>
@@ -3843,7 +3946,7 @@ function backupAnswersLocal() {
   if (!examRun || !session?.studentId) return;
   try {
     localStorage.setItem(`tafaha_backup_${session.studentId}_${examRun.examId}`,
-      JSON.stringify({ answers: examRun.answers || {}, at: Date.now() }));
+      JSON.stringify({ answers: examRun.answers || {}, pasteEvents: examRun.pasteEvents || [], at: Date.now() }));
   } catch { /* تجاهل */ }
 }
 function readAnswersLocal(studentId, examId) {
@@ -3851,6 +3954,17 @@ function readAnswersLocal(studentId, examId) {
     const raw = localStorage.getItem(`tafaha_backup_${studentId}_${examId}`);
     return raw ? (JSON.parse(raw).answers || {}) : {};
   } catch { return {}; }
+}
+// v69: أحداث اللزق بترجع من النسخة المحلية عند الاستكمال (قواعد
+// examSessions الحالية ما بتسمحش بحقل جديد في تحديث الجلسة، فالحفظ
+// الخادمي بيحصل مرة واحدة في مستند المحاولة عند التسليم — إنشاء
+// المحاولة مش مقيد بقائمة حقول في قواعد v17).
+function readPasteLocal(studentId, examId) {
+  try {
+    const raw = localStorage.getItem(`tafaha_backup_${studentId}_${examId}`);
+    const list = raw ? JSON.parse(raw).pasteEvents : null;
+    return Array.isArray(list) ? list.slice(-PASTE_EVENTS_CAP) : [];
+  } catch { return []; }
 }
 function clearAnswersLocal(studentId, examId) {
   try { localStorage.removeItem(`tafaha_backup_${studentId}_${examId}`); } catch { /* تجاهل */ }
@@ -4391,6 +4505,7 @@ async function startExam(examId, opts = {}) {
     pickingImage: false,
     pickingSince: 0,
     pickCounts: savedPickCounts,
+    pasteEvents: resumed ? readPasteLocal(session.studentId, examId) : [], // v69: رصد لزق المقالي
     pickingQid: null,
     imageProcessing: null,
     pickingEndedWhileHidden: false,
@@ -4529,7 +4644,7 @@ function onVisibilityChange() {
 function beginHiddenGrace() {
   if (!examRun || examRun.submitted || examRun.hideTimer) return;
   // v41: كل مرة خروج بتتحسب مخالفة، ومدة الخروج بتتجمع عبر كل المرات
-  // (مش HIDE_GRACE_MS لكل مرة لوحدها) — لو المجموع عدّى MAX_HIDDEN_TOTAL_MS (3 دقايق) الامتحان بيتسلّم.
+  // (مش 15 ثانية لكل مرة لوحدها) — لو المجموع عدّى 60 ثانية الامتحان بيتسلّم.
   // وقت الكاميرا/المعرض (الدرع) ما بيتجمعش هنا أبدًا — الدرع بيرجع بدري
   // من onVisibilityChange قبل ما نوصل هنا.
   examRun.violations++;
@@ -4677,8 +4792,23 @@ function renderExamQuestions() {
         c.classList.toggle("selected", c.dataset.choice === r.value));
       scheduleProgressSave(); // v42: حفظ تدريجي للإجابة في الجلسة
     }));
-  $("examQuestions").querySelectorAll("[data-essay]").forEach(t =>
-    t.addEventListener("input", () => { examRun.answers[t.dataset.essay] = t.value; scheduleProgressSave(); }));
+  $("examQuestions").querySelectorAll("[data-essay]").forEach(t => {
+    t.addEventListener("input", () => { examRun.answers[t.dataset.essay] = t.value; scheduleProgressSave(); });
+    // v69: رصد لزق نص منسوخ في المقالي — شارة عند المدرس ورسالة
+    // فورية حازمة للطالب، من غير منع ولا عقاب تلقائي.
+    const notePaste = (text) => {
+      if (!examRun || examRun.submitted) return;
+      const chars = typeof text === "string" ? text.length : 0;
+      const before = (examRun.pasteEvents || []).length;
+      examRun.pasteEvents = recordPasteEvent(examRun.pasteEvents, t.dataset.essay, chars,
+        examRun.startedAtMs ? (Date.now() - examRun.startedAtMs) / 1000 : null);
+      if (examRun.pasteEvents.length !== before) backupAnswersLocal();
+      const msg = pasteStudentMessage(chars);
+      if (msg) alert(msg); // v69: رسالة فورية للطالب بقرار المستر
+    };
+    t.addEventListener("paste", (e) => notePaste(e.clipboardData?.getData("text") || ""));
+    t.addEventListener("drop", (e) => notePaste(e.dataTransfer?.getData("text") || ""));
+  });
   $("examQuestions").querySelectorAll("[data-essay-img]").forEach(inp => {
     // v44: درع التصوير حالة مش وقت — من الضغطة على 📷 لحد ما الصورة
     // تتأكد (أو الإلغاء يتأكد) والصفحة ترجع ظاهرة.
@@ -5093,6 +5223,7 @@ async function submitExam(auto, reason) {
   const violations = examRun.violations || 0;
   const hiddenTotalMs = examRun.hiddenTotalMs || 0;
   // رسالة سبب التسليم التلقائي (بتظهر بعد ما النتيجة تظهر — شوف آخر التسليم)
+  let studentFastWarning = ""; // v69: رسالة الإنهاء السريع للطالب بعد التسليم النهائي
   const noteSubmitReason = () => {
     if (reason === "cumulative-hidden") showError("تجاوزت مدة الخروج المسموحة (3 دقايق) — تم تسليم الامتحان تلقائيًا.");
   };
@@ -5260,6 +5391,15 @@ async function submitExam(auto, reason) {
     // مدة الامتحان: وقت البدء والمدة بالثواني (لو وقت البدء مش متاح تتساب فاضية)
     const startedAtMs = examRun.startedAtMs || null;
     const durationSec = startedAtMs ? Math.max(0, Math.round((Date.now() - startedAtMs) / 1000)) : null;
+    // v69: تنبيهات المدرس — أحداث لزق المقالي + علم الإنهاء السريع
+    // المشبوه (أقل من 20% من المدة في امتحان 20 دقيقة+ مع إجابة 80%+).
+    const answeredCount = questions.filter(q => q.type === "mcq"
+      ? answers[q.id] !== undefined && answers[q.id] !== null
+      : (typeof answers[q.id] === "string" && answers[q.id].trim() !== "") || !!answerImages[q.id]).length;
+    const answeredRatio = questions.length ? answeredCount / questions.length : 0;
+    const examDurationMin = exam.durationMin || null;
+    const fastFinishSuspect = isFastFinishSuspect(durationSec, examDurationMin, answeredRatio);
+    if (fastFinishSuspect && !willAutoReenter) studentFastWarning = fastStudentMessage(durationSec, examDurationMin);
     const { deviceUA, deviceName } = await getDeviceInfo();
     const ref = await addDoc(collection(db, "attempts"), {
       examId, studentId: session.studentId, studentName: session.name,
@@ -5278,6 +5418,8 @@ async function submitExam(auto, reason) {
       ...(reentryOldAttemptId ? { resumedFrom: reentryOldAttemptId } : {}),
       // v41: مخالفات الخروج من شاشة الامتحان (للمدرس في النتائج)
       violations, hiddenTotalMs,
+      pasteEvents: examRun.pasteEvents || [], // v69: للمدرس بس
+      examDurationMin, answeredRatio, fastFinishSuspect,
       startedAt: startedAtMs ? new Date(startedAtMs) : null,
       durationSec,
       deviceUA, deviceName,
@@ -5356,7 +5498,10 @@ async function submitExam(auto, reason) {
 
     // إشعار انتهاء الامتحان للطالب وولي الأمر (best-effort — التسليم نفسه نجح خلاص)
     try {
-      const gradeLine = gradingFailed
+      // v66: تسليم تلقائي وهيرجع يكمل — مفيش درجة في الإشعار قبل التسليم النهائي
+      const gradeLine = willAutoReenter
+        ? " الامتحان اتقفل تلقائيًا وهيكمل من نفس الوقت المتبقي."
+        : gradingFailed
         ? " حصلت مشكلة في حساب درجة الاختياري، والمستر هيراجعها."
         : pendingEssays > 0
           ? " الدرجة النهائية هتظهر بعد تصحيح الأسئلة المقالية."
@@ -5368,7 +5513,7 @@ async function submitExam(auto, reason) {
 
     // طابور إشعارات الموبايل: الدرجة ظهرت (تصحيح تلقائي كامل عند التسليم)
     // — بس لو التصحيح نجح فعلًا؛ لو فشل، الإشعار بيتبعت بعد ما المستر يعيد الحساب
-    if (allEssaysGraded && !gradingFailed) {
+    if (allEssaysGraded && !gradingFailed && !willAutoReenter) { // v66: إشعار الدرجة بعد التسليم النهائي بس
       try {
         await addDoc(collection(db, "notifyQueue"), {
           type: "grade", examId, studentId: session.studentId,
@@ -5379,7 +5524,10 @@ async function submitExam(auto, reason) {
     }
 
     stopExamRun();
-    await showResult(ref.id);
+    // v66: هيرجع للامتحان تلقائيًا — شاشة انتظار بس، من غير نتيجة ولا حل
+    if (willAutoReenter) showAutoReentryWaiting(exam.title);
+    else await showResult(ref.id);
+    if (studentFastWarning) showError(studentFastWarning);
     noteSubmitReason();
     // v42: تسليم تلقائي ولسه فيه وقت متبقي —
     // عدّ تنازلي 5 ثواني على شاشة النتيجة وبعدين دخول تلقائي للامتحان.
@@ -5393,7 +5541,7 @@ async function submitExam(auto, reason) {
       showSubmitErrorThrottled("حصلت مشكلة أثناء التسليم: " + e.message);
     } else {
       // المحاولة اتسجلت فعلًا — ممنوع نفتح التسليم تاني (ده كان بيسبب محاولات مكررة)
-      try { stopExamRun(); await showResult(attemptId); noteSubmitReason(); if (willAutoReenter) scheduleAutoReentry(examId); }
+      try { stopExamRun(); if (willAutoReenter) showAutoReentryWaiting(exam.title); else await showResult(attemptId); if (studentFastWarning) showError(studentFastWarning); noteSubmitReason(); if (willAutoReenter) scheduleAutoReentry(examId); }
       catch { showError("تم تسليم الامتحان. لو النتيجة ما ظهرتش، ارجع لقائمة الامتحانات وهتلاقيها هناك."); }
     }
   }
@@ -5408,10 +5556,52 @@ function youtubeVideoId(url) {
   return m ? m[1] : "";
 }
 
+// v66: شاشة انتظار إعادة الدخول — من غير درجة ولا إجابات تفصيلية ولا
+// صور/فيديو حل ولا طباعة، طول ما الطالب هيرجع يكمل الامتحان تلقائيًا.
+function showAutoReentryWaiting(examTitle) {
+  $("resultTitle").textContent = "«" + (examTitle || "الامتحان") + "»";
+  $("resultBody").innerHTML = `
+    <div class="score-big">⏳</div>
+    <p class="score-comment">الامتحان اتقفل تلقائيًا — هترجع تكمله</p>
+    <p class="hint">إجاباتك محفوظة والوقت المتبقي زي ما هو. النتيجة هتظهر بعد التسليم النهائي أو انتهاء الوقت واكتمال التصحيح.</p>`;
+  $("toggleDetailedBtn").classList.add("hidden");
+  $("printQuestionsBtn").classList.add("hidden");
+  $("printAnswersBtn").classList.add("hidden");
+  lastResultPrint = null;
+  showScreen("resultScreen");
+}
+
+// v66: المحاولة دي تسليم تلقائي ولسه قابلة للاستئناف (جلسة نشطة ووقت
+// متبقي وامتحان منشور)؟ لو أيوه ممنوع عرض أي نتيجة/حل — حتى لو الطالب
+// وصل لشاشة النتيجة من قائمة الامتحانات أو تقريره الأسبوعي بعد إلغاء
+// إعادة الدخول. فشل قراءة الجلسة/الامتحان = ممنوع برضه (fail-closed).
+async function attemptStillResumable(attempt) {
+  if (!attempt || attempt.autoSubmitted !== true) return false;
+  if (attempt.status === "reset" || attempt.status === "superseded") return false;
+  try {
+    const [examSnap, sess] = await Promise.all([
+      getDoc(doc(db, "exams", attempt.examId)),
+      getExamSession(session.studentId, attempt.examId)
+    ]);
+    if (!examSnap.exists() || examSnap.data().status !== "published") return false;
+    if (!sess || sess.status !== "active") return false;
+    const endsAtMs = sessionEndsAtMs(sess);
+    return endsAtMs != null && endsAtMs > Date.now();
+  } catch { return true; }
+}
+
 async function showResult(attemptId) {
   const snap = await getDoc(doc(db, "attempts", attemptId));
   if (!snap.exists()) return;
   const attempt = snap.data();
+  // v66: تسليم تلقائي ولسه هيرجع يكمل — انتظار وإعادة دخول بس
+  if (await attemptStillResumable(attempt)) {
+    let title = "الامتحان";
+    try { const es = await getDoc(doc(db, "exams", attempt.examId)); if (es.exists()) title = es.data().title || title; } catch { /* العنوان مش شرط */ }
+    showAutoReentryWaiting(title);
+    if (!suppressAutoResume) scheduleAutoReentry(attempt.examId);
+    return;
+  }
   let examSnap, questions;
   try {
     [examSnap, questions] = await Promise.all([

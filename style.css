@@ -258,6 +258,7 @@ textarea { resize: vertical; }
 .status-pending { background: #fdf0e0; color: #b26a00; }
 /* v42: شارة الدخول/الاستكمال التلقائي والمحاولة المستبدَلة */
 .status-auto { background: #e0f2f1; color: #00695c; }
+.status-warn { background: #fdecea; color: #b71c1c; font-weight: 700; } /* v69: تنبيهات غش للمدرس */
 
 /* ---------- محرر الأسئلة ---------- */
 .option-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
