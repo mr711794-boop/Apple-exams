@@ -1475,6 +1475,8 @@ function bindEvents() {
   // النتائج والإعدادات
   $("resultsExam").addEventListener("change", renderResults);
   $("notTakenBtn").addEventListener("click", showNotTaken);
+  // v66: تصدير النتائج CSV — optional chaining لو الصفحة القديمة لسه متخزنة
+  $("exportResultsCsvBtn")?.addEventListener("click", exportResultsCsv);
   $("weekCurrentBtn").addEventListener("click", () => { weeklyWeeksAgo = 0; renderWeeklyReport(); });
   $("weekPrevBtn").addEventListener("click", () => { weeklyWeeksAgo = 1; renderWeeklyReport(); });
   $("saveSettingsBtn").addEventListener("click", saveSettings);
@@ -3314,6 +3316,81 @@ async function renderResults() {
     }));
 }
 
+// ---------- v66: تصدير نتائج الامتحان CSV ----------
+// ملف يفتح في Excel أو Google Sheets بنفس بيانات شاشة النتائج.
+// BOM في أول الملف عشان Excel يقرأ العربي صح.
+function csvCell(v) {
+  const s = String(v ?? "");
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+function csvDate(ts) {
+  const d = ts?.toDate ? ts.toDate() : (ts ? new Date(ts) : null);
+  if (!d || isNaN(d.getTime())) return "";
+  const p = n => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+// دالة نقية: بتبني نص الـCSV من صفوف النتائج — عشان تتختبر لوحدها
+export function buildResultsCsv(rows, totalMarks) {
+  const header = ["اسم الطالب", "الكود", "الحالة", "درجة الاختياري", "الدرجة النهائية",
+    "من", "النسبة %", "وقت التسليم", "مدة الحل (ثانية)", "مرات الخروج",
+    "وقت الخروج (ثانية)", "استكمال تلقائي", "الجهاز"];
+  const statusText = (st) => st === "graded" ? "درجة نهائية"
+    : st === "superseded" ? "مستبدَلة" : "مستني تصحيح المقالي";
+  const lines = (rows || []).map(r => {
+    const score = r.finalScore ?? r.mcqScore ?? null;
+    const pct = (score != null && totalMarks) ? Math.round((score / totalMarks) * 100) : "";
+    return [
+      r.name || "", r.code || "", statusText(r.status),
+      r.mcqScore ?? "", score ?? "", totalMarks ?? "",
+      pct, csvDate(r.submittedAt), r.durationSec ?? "",
+      r.violations ?? 0, Math.round((r.hiddenTotalMs || 0) / 1000),
+      r.reentryCount ?? 0, r.deviceName || ""
+    ].map(csvCell).join(",");
+  });
+  return "\ufeff" + [header.map(csvCell).join(","), ...lines].join("\r\n");
+}
+
+async function exportResultsCsv() {
+  const examId = $("resultsExam").value;
+  if (!examId) { alert("اختار الامتحان الأول."); return; }
+  const btn = $("exportResultsCsvBtn");
+  if (btn) btn.disabled = true;
+  try {
+    const [attemptsSnap, studentsSnap, questions, examSnap] = await Promise.all([
+      getDocs(query(collection(db, "attempts"), where("examId", "==", examId))),
+      getDocs(collection(db, "students")),
+      getQuestions(examId),
+      getDoc(doc(db, "exams", examId))
+    ]);
+    const totalMarks = questions.reduce((s, q) => s + q.marks, 0);
+    const byId = new Map(studentsSnap.docs.map(d => [d.id, d.data()]));
+    const rows = attemptsSnap.docs.map(d => ({ id: d.id, ...d.data() }))
+      .filter(a => a.status !== "reset")
+      .sort((a, b) => (b.finalScore ?? b.mcqScore ?? -1) - (a.finalScore ?? a.mcqScore ?? -1))
+      .map(a => ({
+        ...a,
+        name: byId.get(a.studentId)?.name || a.studentName || "—",
+        code: byId.get(a.studentId)?.code || ""
+      }));
+    if (!rows.length) { alert("مفيش نتائج في الامتحان ده لسه."); return; }
+    const title = (examSnap.exists() ? examSnap.data().title : "امتحان") || "امتحان";
+    const safeTitle = String(title).replace(/[\\/:*?"<>|]+/g, "-").slice(0, 60);
+    const blob = new Blob([buildResultsCsv(rows, totalMarks)], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `نتائج-${safeTitle}-${csvDate(new Date()).slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  } catch (e) {
+    alert("حصلت مشكلة أثناء تحميل النتائج: " + e.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 // ---------- v44: الطلبة اللي ممتحنتش ----------
 async function showNotTaken() {
   const examId = $("resultsExam").value;
@@ -4452,7 +4529,7 @@ function onVisibilityChange() {
 function beginHiddenGrace() {
   if (!examRun || examRun.submitted || examRun.hideTimer) return;
   // v41: كل مرة خروج بتتحسب مخالفة، ومدة الخروج بتتجمع عبر كل المرات
-  // (مش 15 ثانية لكل مرة لوحدها) — لو المجموع عدّى 60 ثانية الامتحان بيتسلّم.
+  // (مش HIDE_GRACE_MS لكل مرة لوحدها) — لو المجموع عدّى MAX_HIDDEN_TOTAL_MS (3 دقايق) الامتحان بيتسلّم.
   // وقت الكاميرا/المعرض (الدرع) ما بيتجمعش هنا أبدًا — الدرع بيرجع بدري
   // من onVisibilityChange قبل ما نوصل هنا.
   examRun.violations++;
