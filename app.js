@@ -509,16 +509,16 @@ export function isFastFinishSuspect(durationSec, examDurationMin, answeredRatio)
   if (answeredRatio != null && answeredRatio < FAST_FINISH_MIN_ANSWERED_RATIO) return false;
   return durationSec < examDurationMin * 60 * FAST_FINISH_RATIO;
 }
-// رسالة الطالب الفورية عند لزق إجابة منسوخة (حازمة بقرار المستر،
-// والحكم النهائي لمراجعة المدرس)
+// رسالة الطالب الفورية عند لزق نص في إجابة مقالية (محايدة بقرار
+// المستر، بلا اتهام، والحكم النهائي لمراجعة المدرس)
 export function pasteStudentMessage(chars) {
   if (!(chars >= PASTE_FLAG_MIN_CHARS)) return "";
-  return "⚠️ انت غشاش! حطيت إجابة منسوخة ملزوقة، مش كتابة بإيدك. اللزقة دي اتسجلت واتعلّمت عند المستر كمشتبه غش وهيتراجعها بنفسه. اكتب إجابتك بنفسك.";
+  return "اتسجل إنك لزقت نص في الإجابة، والمستر هيراجع إجابتك بنفسه. اكتب إجابتك بنفسك.";
 }
-// رسالة الطالب عند التسليم السريع المشبوه
+// رسالة الطالب عند التسليم السريع (محايدة، بلا اتهام)
 export function fastStudentMessage(durationSec, examDurationMin) {
   const mins = durationSec == null ? "؟" : Math.max(1, Math.round(durationSec / 60));
-  return `⚠️ انت مشتبه غش! خلّصت الامتحان في ${mins} دقيقة بس من ${examDurationMin} دقيقة، وده وقت قياسي مش منطقي. اتسجلت واتعلّمت عند المستر وهيتراجعها بنفسه.`;
+  return `خلّصت الامتحان بسرعة (في ${mins} دقيقة من ${examDurationMin} دقيقة)، ونتيجتك هتتراجع من المستر.`;
 }
 export function fastFlagText(attempt) {
   const suspect = attempt?.fastFinishSuspect === true ||
